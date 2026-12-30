@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""Keeps the published crates in step with Graphisoft's DevKit releases.
+"""Releases the library, and keeps it in step with Graphisoft's DevKit releases.
 
-    release.py check                      what Graphisoft has, what crates.io has
-    release.py prepare 30.3000            pin that DevKit, set the version, verify
-    release.py verify                     tests, plus a real add-on build
+    release.py check                      what Graphisoft has, what the library pins
+    release.py update                     pin the latest DevKit of every Archicad version
+    release.py verify [28 30 ...]         tests, plus every example for every version
+    release.py version 0.2.0              set the version of the library
     release.py publish [--execute]        dry run unless --execute is given
-    release.py publish-all [--execute]    one release per Archicad version, each with
-                                          its latest DevKit
 
-Versions are <Archicad version>.<DevKit build>.<library patch>.
+The library has its own version. Archicad versions are chosen with `v<N>` features.
 """
 import argparse
 import json
@@ -23,6 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "Cargo.toml"
+EXAMPLES_MANIFEST = ROOT / "examples" / "Cargo.toml"
 LIBRARY_MANIFEST = ROOT / "archicad" / "Cargo.toml"
 CRATES = ("archicad-codegen", "archicad", "cargo-archicad")
 RELEASES = "https://api.github.com/repos/GRAPHISOFT/archicad-api-devkit/releases?per_page=100"
@@ -46,7 +46,7 @@ def devkits():
             if match:
                 key = (int(match[2]), int(match[3]))
                 found.setdefault(key, {})[match[1].lower()] = asset["browser_download_url"]
-    # The generator targets the API introduced with Archicad 27.
+    # Older DevKits are not supported.
     return {k: v for k, v in found.items() if len(v) == 2 and k[0] >= 25}
 
 
@@ -73,6 +73,26 @@ def check(_):
         print(f"{archicad}.{build:<6} {', '.join(matching) or '-'}")
 
 
+def pinned():
+    """{archicad: build} for the versions the library offers."""
+    urls = re.findall(r"API\.Development\.Kit\.WIN\.(\d+)\.(\d+)\.zip", LIBRARY_MANIFEST.read_text())
+    return {int(archicad): int(build) for archicad, build in urls}
+
+
+def latest_devkits():
+    """{archicad: ((archicad, build), urls)}, the newest build of each version."""
+    return {key[0]: (key, urls) for key, urls in sorted(devkits().items())}
+
+
+def check(_):
+    ours = pinned()
+    print(f"library version: {current_version()} (on crates.io: {', '.join(published()) or '-'})")
+    print("Archicad  pinned      latest")
+    for archicad, ((_, build), _urls) in sorted(latest_devkits().items(), reverse=True):
+        have = f"{archicad}.{ours[archicad]}" if archicad in ours else "-"
+        print(f"{archicad:<9} {have:<11} {archicad}.{build}")
+
+
 def replace(text, pattern, value, path):
     text, count = re.subn(pattern, value, text, count=1, flags=re.M)
     if count != 1:
@@ -80,38 +100,27 @@ def replace(text, pattern, value, path):
     return text
 
 
-def prepare(args):
-    match = re.fullmatch(r"(\d+)\.(\d+)", args.devkit)
-    if not match:
-        sys.exit("give the DevKit as <Archicad version>.<build>, for example 30.3000")
-    key = (int(match[1]), int(match[2]))
-    available = devkits()
-    if key not in available:
-        sys.exit(f"Graphisoft has no DevKit {args.devkit} for both Windows and macOS")
-    patch = args.patch
-    if patch is None:
-        used = [int(v.split(".")[2]) for v in published() if v.startswith(f"{args.devkit}.")]
-        patch = max(used, default=-1) + 1
-    version = f"{args.devkit}.{patch}"
+def update(_):
+    text = LIBRARY_MANIFEST.read_text()
+    for archicad, ((_, build), urls) in sorted(latest_devkits().items()):
+        section = f"[package.metadata.devkit.v{archicad}]\nwin = \"{urls['win']}\"\nmac = \"{urls['mac']}\"\n"
+        existing = rf"^\[package\.metadata\.devkit\.v{archicad}\]\nwin = .*\nmac = .*\n"
+        if re.search(existing, text, re.M):
+            text = replace(text, existing, section, LIBRARY_MANIFEST)
+        else:  # a new Archicad: it gets a feature too
+            text = replace(text, r"^\[features\]\n", f"[features]\nv{archicad} = []\n", LIBRARY_MANIFEST)
+            text = replace(text, r"^\[package\.metadata\.docs\.rs\]", section + "\n[package.metadata.docs.rs]", LIBRARY_MANIFEST)
+    changed = text != LIBRARY_MANIFEST.read_text()
+    LIBRARY_MANIFEST.write_text(text)
+    print("DevKits updated: now run 'release.py verify'" if changed else "already up to date")
 
-    originals = {path: path.read_text() for path in (MANIFEST, LIBRARY_MANIFEST)}
-    manifest = replace(originals[MANIFEST], r'^version = "[^"]+"', f'version = "{version}"', MANIFEST)
-    manifest = replace(manifest, r'(^archicad-codegen = .*version = )"=[^"]+"', rf'\g<1>"={version}"', MANIFEST)
-    library = originals[LIBRARY_MANIFEST]
-    for platform, url in available[key].items():
-        library = replace(library, rf'^{platform} = "[^"]*"', f'{platform} = "{url}"', LIBRARY_MANIFEST)
+
+def version(args):
+    if not re.fullmatch(r"\d+\.\d+\.\d+", args.version):
+        sys.exit("give a version such as 0.2.0")
+    manifest = replace(MANIFEST.read_text(), r'^version = "[^"]+"', f'version = "{args.version}"', MANIFEST)
+    manifest = replace(manifest, r'(^archicad-codegen = .*version = )"=[^"]+"', rf'\g<1>"={args.version}"', MANIFEST)
     MANIFEST.write_text(manifest)
-    LIBRARY_MANIFEST.write_text(library)
-    print(f"prepared {version}")
-    if args.no_verify:
-        return
-    try:
-        verify(args)
-    except BaseException:
-        for path, text in originals.items():
-            path.write_text(text)
-        print("verification failed: manifests restored", file=sys.stderr)
-        raise
 
 
 def run(*command, cwd=ROOT, env=None):
@@ -119,16 +128,23 @@ def run(*command, cwd=ROOT, env=None):
     subprocess.run([str(c) for c in command], cwd=cwd, env=env, check=True)
 
 
-def verify(_):
-    """Builds the example add-ons against the pinned DevKit, which is what catches API changes."""
+def verify(args):
+    """Builds the examples for every Archicad version, which is what catches API differences."""
+    versions = args.versions or sorted(pinned())
     run("cargo", "test", "--workspace")
+    original = EXAMPLES_MANIFEST.read_text()
     with tempfile.TemporaryDirectory() as install:
         run("cargo", "install", "--path", "cargo-archicad", "--root", install, "--force")
         env = dict(os.environ, PATH=f"{Path(install) / 'bin'}{os.pathsep}{os.environ['PATH']}")
-        env.pop("ARCHICAD_DEVKIT", None)  # the pinned DevKit must be the one tested
+        env.pop("ARCHICAD_DEVKIT", None)  # the pinned DevKits must be the ones tested
         command = "build-extension-macos" if sys.platform == "darwin" else "build-extension-win"
-        for example in sorted((ROOT / "examples").glob("*/Cargo.toml")):
-            run("cargo", command, cwd=example.parent, env=env)
+        try:
+            for archicad in versions:
+                EXAMPLES_MANIFEST.write_text(replace(original, r'(^archicad = .*features = )\["v\d+"\]', rf'\g<1>["v{archicad}"]', EXAMPLES_MANIFEST))
+                for example in sorted((ROOT / "examples").glob("*/Cargo.toml")):
+                    run("cargo", command, cwd=example.parent, env=env)
+        finally:
+            EXAMPLES_MANIFEST.write_text(original)
     if sys.platform != "darwin":
         print("note: the macOS build was not verified; run 'release.py verify' on a Mac too")
 
@@ -147,58 +163,33 @@ def upload(crates, *flags):
 
 
 def publish(args):
+    # The library does not build without a version feature, so cargo is told one to check with.
+    newest = f"archicad/v{max(pinned())}"
     if not args.execute:
-        upload(CRATES, "--dry-run", "--allow-dirty")
+        upload(CRATES, "--dry-run", "--allow-dirty", "--features", newest)
         return
     require_publishable()
     # Only what is missing, so that an interrupted upload can be run again.
     missing = [c for c in CRATES if current_version() not in published(c)]
     if not missing:
         sys.exit(f"{current_version()} is already on crates.io")
-    upload(missing)
-
-
-def publish_all(args):
-    if args.execute:
-        require_publishable()
-    latest = {}
-    for archicad, build in sorted(devkits()):
-        latest[archicad] = build
-    originals = {path: path.read_text() for path in (MANIFEST, LIBRARY_MANIFEST, ROOT / "Cargo.lock")}
-    try:
-        for archicad, build in sorted(latest.items()):
-            devkit = f"{archicad}.{build}"
-            version = f"{devkit}.{args.patch}"
-            missing = [c for c in CRATES if version not in published(c)]
-            if not missing:
-                print(f"{version} is already on crates.io")
-                continue
-            prepare(argparse.Namespace(devkit=devkit, patch=args.patch, no_verify=False))
-            # The manifests differ from the commit only by what prepare just wrote.
-            flags = ["--allow-dirty"] if args.execute else ["--dry-run", "--allow-dirty"]
-            upload(missing, *flags)
-    finally:
-        for path, text in originals.items():
-            path.write_text(text)
+    upload(missing, *(["--features", newest] if "archicad" in missing else []))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
     commands.add_parser("check").set_defaults(run=check)
-    p = commands.add_parser("prepare")
-    p.add_argument("devkit")
-    p.add_argument("--patch", type=int)
-    p.add_argument("--no-verify", action="store_true")
-    p.set_defaults(run=prepare)
-    commands.add_parser("verify").set_defaults(run=verify)
+    commands.add_parser("update").set_defaults(run=update)
+    p = commands.add_parser("verify")
+    p.add_argument("versions", nargs="*", type=int)
+    p.set_defaults(run=verify)
+    p = commands.add_parser("version")
+    p.add_argument("version")
+    p.set_defaults(run=version)
     p = commands.add_parser("publish")
     p.add_argument("--execute", action="store_true", help="really upload to crates.io (cannot be undone)")
     p.set_defaults(run=publish)
-    p = commands.add_parser("publish-all")
-    p.add_argument("--execute", action="store_true", help="really upload to crates.io (cannot be undone)")
-    p.add_argument("--patch", type=int, default=0, help="raise this to release a library fix")
-    p.set_defaults(run=publish_all)
     args = parser.parse_args()
     args.run(args)
 

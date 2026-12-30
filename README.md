@@ -6,20 +6,25 @@ this project.
 
 ## Versions
 
-`<Archicad version>.<DevKit build>.<patch>`: `archicad = "30.3000"` is Archicad 30, DevKit 30.3000.
-Use `"~30.3000"` to stay on that build; `"30.3000"` also accepts later Archicad 30 builds.
+The library has its own version; your Archicad version is a feature. Enable exactly one:
 
-| Archicad | Crate version | Generated functions | Skipped |
-|---|---|---|---|
-| 30 | 30.3000 | 635 | 237 |
-| 29 | 29.3100 | 620 | 229 |
-| 28 | 28.4001 | 627 | 228 |
-| 27 | 27.6003 | 638 | 224 |
-| 26 | 26.7000 | 337 | 127 |
-| 25 | 25.7000 | 340 | 118 |
+```toml
+[dependencies]
+archicad = { version = "0.1", features = ["v30"] }
+```
+
+| Feature | Archicad | DevKit | Generated functions | Skipped |
+|---|---|---|---|---|
+| `v30` | 30 | 30.3000 | 635 | 237 |
+| `v29` | 29 | 29.3100 | 620 | 229 |
+| `v28` | 28 | 28.4001 | 627 | 228 |
+| `v27` | 27 | 27.6003 | 638 | 224 |
+| `v26` | 26 | 26.7000 | 337 | 127 |
+| `v25` | 25 | 25.7000 | 340 | 118 |
 
 Archicad 25 and 26 have an older API with fewer typed functions. Names and signatures in
-`archicad::api` differ between Archicad versions, as they do in C++.
+`archicad::api` differ between Archicad versions, as they do in C++. To build one add-on for several
+versions, give it features of its own (`v28 = ["archicad/v28"]`) and change its default.
 
 ## Setup
 
@@ -27,10 +32,8 @@ Archicad 25 and 26 have an older API with fewer typed functions. Names and signa
 cargo install cargo-archicad
 ```
 
-A dependency cannot add cargo commands, so the commands are installed separately. This installs the
-latest release; `cargo archicad new` then targets that Archicad version. For an older one, add for
-example `--version "~28.4001"`. To work on this repository instead, use
-`cargo install --path cargo-archicad`.
+A dependency cannot add cargo commands, so the commands are installed separately. To work on this
+repository, use `cargo install --path cargo-archicad`.
 
 | Host | Builds | Needs |
 |---|---|---|
@@ -45,7 +48,7 @@ which are covered by [Microsoft's license](https://go.microsoft.com/fwlink/?Link
 ## Use
 
 ```sh
-cargo archicad new my-addon     # --library <checkout>/archicad to use a local copy
+cargo archicad new my-addon     # --archicad 28 for another version than the newest
 cd my-addon
 cargo archicad check            # type-check against the DevKit
 cargo archicad doc              # HTML docs of the API for this Archicad version
@@ -142,17 +145,16 @@ show only their C++ name. Mentions of other functions, types and constants are l
 ## Releasing
 
 ```sh
-scripts/release.py check              # new DevKits vs. crates.io
-scripts/release.py prepare 30.3000    # pin it, bump the version, build the examples against it
+scripts/release.py check              # new DevKits vs. the ones pinned
+scripts/release.py update             # pin the latest ones
+scripts/release.py verify             # tests, and every example for every version
+scripts/release.py version 0.2.0
 scripts/release.py publish            # dry run
 scripts/release.py publish --execute  # upload (cannot be undone)
-
-scripts/release.py publish-all            # every Archicad version: build each, dry run
-scripts/release.py publish-all --execute  # upload them all (cannot be undone)
 ```
 
-`publish-all` can be run again after an interruption; it uploads only what is missing. To release a
-library fix for every version, pass `--patch 1` (then 2, and so on).
+One release covers every Archicad version. `verify` takes version numbers to check only some
+(`verify 30`).
 
 ## License
 

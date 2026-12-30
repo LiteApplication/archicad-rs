@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::Result;
 
 /// `library` points at a local checkout of `archicad`, instead of the published crate.
-pub fn create(path: &str, library: Option<&str>) -> Result<()> {
+pub fn create(path: &str, archicad: u32, library: Option<&str>) -> Result<()> {
     let dir = Path::new(path);
     let name = dir
         .file_name()
@@ -21,19 +21,20 @@ pub fn create(path: &str, library: Option<&str>) -> Result<()> {
         return Err(format!("{path} already exists"));
     }
     fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
-    // This tool is released in step with the library, so depend on the same DevKit line.
+    // This tool is released in step with the library.
     let version = concat!(
         env!("CARGO_PKG_VERSION_MAJOR"),
         ".",
         env!("CARGO_PKG_VERSION_MINOR")
     );
-    let dependency = match library {
+    let source = match library {
         Some(dir) => {
             let dir = fs::canonicalize(dir).map_err(|e| format!("{dir}: {e}"))?;
-            format!("{{ path = {:?} }}", dir.display().to_string())
+            format!("path = {:?}", dir.display().to_string())
         }
-        None => format!("\"{version}\""),
+        None => format!("version = \"{version}\""),
     };
+    let dependency = format!("{{ {source}, features = [\"v{archicad}\"] }}");
     let manifest = format!(
         r#"[package]
 name = "{name}"

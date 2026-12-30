@@ -4,14 +4,47 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 description = "Write native Archicad add-ons in Rust, without unsafe code"
 links = "archicad_addon_shim"
 
-# The DevKit this release was verified against. `cargo build-extension-*` downloads it.
+# One per Archicad version, and exactly one must be enabled.
+[features]
+v25 = []
+v26 = []
+v27 = []
+v28 = []
+v29 = []
+v30 = []
+
+# The DevKit each version was verified against. `cargo build-extension-*` downloads it.
 # Maintained by scripts/release.py.
-[package.metadata.devkit]
+[package.metadata.devkit.v25]
+win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/25.7000/API.Development.Kit.WIN.25.7000.zip"
+mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/25.7000/API.Development.Kit.MAC.25.7000.zip"
+
+[package.metadata.devkit.v26]
+win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/26.7000/API.Development.Kit.WIN.26.7000.zip"
+mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/26.7000/API.Development.Kit.MAC.26.7000.zip"
+
+[package.metadata.devkit.v27]
+win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/27.6003/API.Development.Kit.WIN.27.6003.zip"
+mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/27.6003/API.Development.Kit.MAC.27.6003.zip"
+
+[package.metadata.devkit.v28]
+win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/28.4001/API.Development.Kit.WIN.28.4001.zip"
+mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/28.4001/API.Development.Kit.MAC.28.4001.zip"
+
+[package.metadata.devkit.v29]
+win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/29.3100/API.Development.Kit.WIN.29.3100.zip"
+mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/29.3100/API.Development.Kit.MAC.29.3100.zip"
+
+[package.metadata.devkit.v30]
 win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/30.3000/API.Development.Kit.WIN.30.3000.zip"
 mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/30.3000/API.Development.Kit.MAC.30.3000.zip"
+
+[package.metadata.docs.rs]
+features = ["v30"]
 
 [dependencies]
 cxx = "1.0"

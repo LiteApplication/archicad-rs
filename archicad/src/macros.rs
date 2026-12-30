@@ -17,7 +17,7 @@
 macro_rules! menu_addon {
     ($($id:literal => $handler:expr),+ $(,)?) => {
         $(const _: () = ::std::assert!(
-            $crate::__declares_menu_id($id),
+            $crate::__declares_menu_id($id, ::std::option_env!("ARCHICAD_MENU_IDS")),
             ::std::concat!("no menu item with id \"", $id, "\" in Cargo.toml"),
         );)+
 

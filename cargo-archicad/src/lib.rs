@@ -102,14 +102,30 @@ pub fn build_extension(platform: Platform) -> ExitCode {
     report(build_and_report(platform, &arguments(name)))
 }
 
+const NEW_OPTIONS: &str = "[--archicad <version>] [--library <archicad crate folder>]";
+
+/// `cargo archicad new`.
+fn create(args: &[String]) -> Result<()> {
+    let usage = || format!("usage: cargo archicad new <path> {NEW_OPTIONS}");
+    let (path, options) = args.split_first().ok_or_else(usage)?;
+    // The newest Archicad unless told otherwise.
+    let (mut archicad, mut library) = (30, None);
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let value = options.next().ok_or_else(usage)?;
+        match option.as_str() {
+            "--archicad" => archicad = value.parse().map_err(|_| usage())?,
+            "--library" => library = Some(value.as_str()),
+            _ => return Err(usage()),
+        }
+    }
+    new::create(path, archicad, library)
+}
+
 pub fn archicad() -> ExitCode {
     let args = arguments("archicad");
     report(match args.split_first() {
-        Some((command, rest)) if command == "new" => match rest {
-            [path] => new::create(path, None),
-            [path, flag, dir] if flag == "--library" => new::create(path, Some(dir)),
-            _ => Err("usage: cargo archicad new <path> [--library <archicad crate folder>]".into()),
-        },
+        Some((command, rest)) if command == "new" => create(rest),
         Some((command, rest)) if command == "check" => options(rest).and_then(|o| build::check(&o)),
         Some((command, rest)) if command == "doc" => options(rest).and_then(|o| {
             let index = build::doc(&o)?;
@@ -117,7 +133,7 @@ pub fn archicad() -> ExitCode {
             Ok(())
         }),
         _ => Err(format!(
-            "usage: cargo archicad new <path> [--library <dir>] | cargo archicad check|doc [options]\n{OPTIONS}"
+            "usage: cargo archicad new <path> {NEW_OPTIONS} | cargo archicad check|doc [options]\n{OPTIONS}"
         )),
     })
 }

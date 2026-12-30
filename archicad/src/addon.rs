@@ -30,6 +30,12 @@ macro_rules! addon {
         fn __archicad_create_addon() -> ::std::boxed::Box<dyn $crate::Addon> {
             ::std::boxed::Box::new(<$ty as ::std::default::Default>::default())
         }
+
+        // Read here, in the add-on's crate, so that `archicad` itself is not rebuilt per add-on.
+        #[unsafe(no_mangle)]
+        fn __archicad_menu_ids() -> &'static str {
+            ::std::option_env!("ARCHICAD_MENU_IDS").unwrap_or("")
+        }
     };
 }
 
@@ -37,6 +43,7 @@ macro_rules! addon {
 unsafe extern "Rust" {
     // Defined by `addon!` in the add-on crate.
     safe fn __archicad_create_addon() -> Box<dyn Addon>;
+    safe fn __archicad_menu_ids() -> &'static str;
 }
 
 #[cfg(not(archicad_native))]
@@ -44,6 +51,11 @@ fn __archicad_create_addon() -> Box<dyn Addon> {
     struct Nothing;
     impl Addon for Nothing {}
     Box::new(Nothing)
+}
+
+#[cfg(not(archicad_native))]
+fn __archicad_menu_ids() -> &'static str {
+    ""
 }
 
 thread_local! {
@@ -76,16 +88,19 @@ fn with_addon(what: &str, f: impl FnOnce(&mut dyn Addon) -> Result<()>) {
     let _ = crate::alert("Add-on error", &format!("{what}: {error}"));
 }
 
-/// Lets `menu_addon!` reject a misspelled id at compile time. Builds made without
-/// `cargo archicad` don't know the ids, and accept any.
-pub const fn declares_menu_id(id: &str) -> bool {
-    let (all, id) = (env!("ARCHICAD_MENU_IDS_JOINED").as_bytes(), id.as_bytes());
+/// Lets `menu_addon!` reject a misspelled id at compile time. `all` holds the ids, one per line.
+/// Builds made without `cargo archicad` don't know them, and accept any.
+pub const fn declares_menu_id(id: &str, all: Option<&str>) -> bool {
+    let Some(all) = all else {
+        return true;
+    };
+    let (all, id) = (all.as_bytes(), id.as_bytes());
     if all.is_empty() {
         return true;
     }
     let (mut start, mut end) = (0, 0);
     while end <= all.len() {
-        if end == all.len() || all[end] == 0x1f {
+        if end == all.len() || all[end] == b'\n' {
             let mut i = 0;
             while i < id.len() && start + i < end && all[start + i] == id[i] {
                 i += 1;
@@ -101,9 +116,7 @@ pub const fn declares_menu_id(id: &str) -> bool {
 }
 
 fn menu_ids() -> impl Iterator<Item = &'static str> {
-    env!("ARCHICAD_MENU_IDS_JOINED")
-        .split('\u{1f}')
-        .filter(|s| !s.is_empty())
+    __archicad_menu_ids().split('\n').filter(|s| !s.is_empty())
 }
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]

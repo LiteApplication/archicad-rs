@@ -24,9 +24,9 @@ pub struct Project {
     pub menu: Vec<MenuItem>,
     /// Menu bar entry that holds the add-on's submenu. Add-ons giving the same title share it.
     pub menu_title: String,
-    /// Major version of the `archicad` dependency.
+    /// Archicad version, from the `v<N>` feature of the `archicad` dependency.
     pub archicad: u32,
-    /// DevKit download pinned by that release of `archicad`, for Windows and macOS.
+    /// DevKit download `archicad` pins for that version, for Windows and macOS.
     pub devkit_win: String,
     pub devkit_mac: String,
 }
@@ -68,10 +68,13 @@ impl Project {
             .find(|p| p["name"] == "archicad")
             .ok_or("this package does not depend on `archicad`")?;
         let text = |v: &Value| v.as_str().map(str::to_owned);
-        let major = text(&archicad["version"])
-            .and_then(|v| v.split('.').next()?.parse().ok())
-            .ok_or("cannot read the version of `archicad`")?;
-        let devkit = &archicad["metadata"]["devkit"];
+        let features = metadata["resolve"]["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|n| n["id"] == archicad["id"]))
+            .and_then(|n| n["features"].as_array())
+            .ok_or("`archicad` is not resolved")?;
+        let major = archicad_version(features.iter().filter_map(Value::as_str))?;
+        let devkit = &archicad["metadata"]["devkit"][format!("v{major}")];
 
         let lib = package["targets"]
             .as_array()
@@ -128,5 +131,39 @@ impl Project {
             devkit_mac: text(&devkit["mac"])
                 .ok_or("this `archicad` release has no macOS DevKit pinned")?,
         })
+    }
+}
+
+/// The one Archicad version among the enabled features of `archicad`.
+fn archicad_version<'a>(features: impl Iterator<Item = &'a str>) -> Result<u32> {
+    let versions: Vec<u32> = features
+        .filter_map(|f| f.strip_prefix('v')?.parse().ok())
+        .collect();
+    match versions[..] {
+        [version] => Ok(version),
+        [] => Err(
+            "choose your Archicad version: archicad = { version = \"...\", features = [\"v30\"] }"
+                .into(),
+        ),
+        _ => Err(format!(
+            "several Archicad versions are enabled ({}); an add-on, and its workspace, targets one",
+            versions
+                .iter()
+                .map(|v| format!("v{v}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exactly_one_version_feature() {
+        assert_eq!(archicad_version(["v28"].into_iter()), Ok(28));
+        assert!(archicad_version([].into_iter()).is_err());
+        assert!(archicad_version(["v28", "v30"].into_iter()).is_err());
     }
 }

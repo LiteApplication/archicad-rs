@@ -2,15 +2,21 @@ use std::{env, path::PathBuf};
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(archicad_native)");
-    for var in ["ARCHICAD_DEVKIT", "ARCHICAD_MENU_IDS"] {
-        println!("cargo::rerun-if-env-changed={var}");
-    }
+    println!("cargo::rerun-if-env-changed=ARCHICAD_DEVKIT");
     println!("cargo::rerun-if-changed=cpp");
-    // Cargo's env lines cannot hold newlines, so menu ids are joined with a unit separator.
-    let ids = env::var("ARCHICAD_MENU_IDS").unwrap_or_default();
-    println!(
-        "cargo::rustc-env=ARCHICAD_MENU_IDS_JOINED={}",
-        ids.replace('\n', "\u{1f}")
+
+    // The Archicad version to build for is chosen with a `v<N>` feature.
+    let versions: Vec<u32> = (25..100)
+        .filter(|v| env::var_os(format!("CARGO_FEATURE_V{v}")).is_some())
+        .collect();
+    assert!(
+        versions.len() <= 1,
+        "archicad: the features {} are both enabled, but an add-on targets one Archicad version",
+        versions
+            .iter()
+            .map(|v| format!("v{v}"))
+            .collect::<Vec<_>>()
+            .join(" and ")
     );
 
     let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
@@ -28,11 +34,9 @@ fn main() {
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    // The crate is versioned <Archicad version>.<DevKit build>.<patch>.
-    let version: u32 = env::var("CARGO_PKG_VERSION_MAJOR")
-        .unwrap()
-        .parse()
-        .unwrap();
+    let Some(&version) = versions.first() else {
+        panic!("archicad: enable the feature of your Archicad version, such as `v30`");
+    };
 
     let mut includes = vec![devkit.join("Inc")];
     let mut modules: Vec<PathBuf> = std::fs::read_dir(devkit.join("Modules"))
