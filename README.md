@@ -260,9 +260,6 @@ conversion. `coverage.txt` in the build output lists every function the generato
 30.3000) and why, including ones that the hand-written modules above wrap. To add one, write it in
 C++ under `archicad/cpp` and declare it in the matching bridge.
 
-**Testing:** every example builds for Archicad 25 to 30, but much of what 0.3 and 0.4 added has not yet been
-exercised inside Archicad. Try it on a copy of a project first.
-
 **About safety:** the wrappers never expose raw pointers, but the generator infers from C++
 signatures whether a pointer means one value or an array. It errs towards skipping; it cannot
 prove Archicad's preconditions. Treat rarely used calls with care and test them.
