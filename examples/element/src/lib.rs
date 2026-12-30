@@ -8,6 +8,11 @@ archicad::menu_addon! {
     "taller" => taller,
     "wider" => wider,
     "walls" => keep_walls,
+    "copy" => copy_selection,
+    "quarter" => turned_copy,
+    "upstairs" => upstairs,
+    "reverse" => reverse_walls,
+    "hole" => cut_holes,
 }
 
 fn describe() -> Result<()> {
@@ -124,4 +129,66 @@ fn keep_walls() -> Result<()> {
         }
     }
     element::select(&walls)
+}
+
+fn copy_selection() -> Result<()> {
+    let guids = selection()?;
+    let mut copies = Vec::new();
+    undoable!("Copy selection", {
+        copies = element::duplicate(&guids, 2.0, 0.0, 0.0)?;
+    })?;
+    element::select(&copies)
+}
+
+fn turned_copy() -> Result<()> {
+    let guids = selection()?;
+    undoable!("Copy and turn", {
+        element::rotate_copy(&guids, (0.0, 0.0), std::f64::consts::FRAC_PI_2)?;
+    })
+}
+
+/// Moves the selection one story up.
+fn upstairs() -> Result<()> {
+    let guids = selection()?;
+    let Some(&first) = guids.first() else {
+        return Ok(());
+    };
+    let story = element::info(first)?.story + 1;
+    undoable!("Move upstairs", { element::set_story(&guids, story)? })
+}
+
+/// Swaps the two ends of the selected walls.
+fn reverse_walls() -> Result<()> {
+    let guids = selection()?;
+    undoable!("Reverse walls", {
+        for &guid in &guids {
+            if let Geometry::Wall { from, to, .. } = element::info(guid)?.geometry {
+                element::set_ends(guid, to, from)?;
+            }
+        }
+    })
+}
+
+/// Cuts a square metre out of the middle of the selected slabs.
+fn cut_holes() -> Result<()> {
+    let guids = selection()?;
+    undoable!("Cut holes", {
+        for &guid in &guids {
+            // Anything without an outline is left alone.
+            let Ok(mut shape) = element::outline(guid) else {
+                continue;
+            };
+            let count = shape.outline.len() as f64;
+            let (x, y) = shape.outline.iter().fold((0.0, 0.0), |sum, p| {
+                (sum.0 + p.0 / count, sum.1 + p.1 / count)
+            });
+            shape.holes.push(vec![
+                (x - 0.5, y - 0.5),
+                (x + 0.5, y - 0.5),
+                (x + 0.5, y + 0.5),
+                (x - 0.5, y + 0.5),
+            ]);
+            element::set_outline(guid, &shape)?;
+        }
+    })
 }

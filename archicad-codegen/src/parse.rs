@@ -222,10 +222,22 @@ const ARRAYS: &[(&str, &str, Option<&str>)] = &[
     ("ACAPI_Polygon_TriangulatePoly", "coords", None),
 ];
 
+/// Fixed-size output arrays: (function, parameter, parameter holding the number filled).
+const FILLED: &[(&str, &str, &str)] = &[
+    ("ACAPI_LibPart_PatternSearch", "result", "numFound"),
+    ("ACAPI_LibraryPart_PatternSearch", "result", "numFound"),
+];
+
+/// Structs that every member of a union starts with, so reading them there is always sound.
+const COMMON_HEADS: &[&str] = &["API_Attr_Head"];
+
 struct Parser<'tu> {
     /// Definitions of `API_*` records, by name.
     definitions: HashMap<String, Entity<'tu>>,
     wanted: BTreeSet<String>,
+    /// Records that are, or lie inside, a member of a union. Their bytes may belong to another
+    /// member, so nothing in them may be followed as a pointer.
+    in_union: BTreeSet<String>,
 }
 
 pub fn parse(header: &Path, inc: &Path, args: &[String], deny: &[String]) -> Result<Model, String> {
@@ -251,6 +263,7 @@ pub fn parse(header: &Path, inc: &Path, args: &[String], deny: &[String]) -> Res
     let mut parser = Parser {
         definitions: HashMap::new(),
         wanted: BTreeSet::new(),
+        in_union: BTreeSet::new(),
     };
     let mut functions = Vec::new();
     let mut enums = BTreeMap::new();
@@ -288,6 +301,8 @@ pub fn parse(header: &Path, inc: &Path, args: &[String], deny: &[String]) -> Res
         EntityVisitResult::Continue
     });
 
+    parser.in_union = union_members(&parser.definitions);
+
     let mut model = Model::default();
     let mut seen = BTreeSet::new();
     for function in functions {
@@ -319,6 +334,48 @@ pub fn parse(header: &Path, inc: &Path, args: &[String], deny: &[String]) -> Res
     model.records.sort_by(|a, b| a.name.cmp(&b.name));
     model.enums = enums.into_values().collect();
     Ok(model)
+}
+
+fn union_members(definitions: &HashMap<String, Entity>) -> BTreeSet<String> {
+    // The record a field holds by value, looking through fixed arrays.
+    let held = |field: &Entity| -> Option<String> {
+        let mut ty = field.get_type()?.get_canonical_type();
+        while ty.get_kind() == TypeKind::ConstantArray {
+            ty = ty.get_element_type()?.get_canonical_type();
+        }
+        (ty.get_kind() == TypeKind::Record)
+            .then(|| ty.get_declaration().map(|d| qualified(&d)))
+            .flatten()
+    };
+    let fields = |entity: &Entity| -> Vec<String> {
+        entity
+            .get_children()
+            .iter()
+            .filter(|c| c.get_kind() == EntityKind::FieldDecl)
+            .filter_map(held)
+            .collect()
+    };
+    let mut pending = Vec::new();
+    for entity in definitions.values() {
+        if entity.get_kind() == EntityKind::UnionDecl {
+            pending.extend(fields(entity));
+        }
+        for child in entity.get_children() {
+            if child.get_kind() == EntityKind::UnionDecl {
+                pending.extend(fields(&child));
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        let Some(entity) = definitions.get(&name) else {
+            continue;
+        };
+        if !COMMON_HEADS.contains(&name.as_str()) && found.insert(name) {
+            pending.extend(fields(entity));
+        }
+    }
+    found
 }
 
 fn documentation(entity: &Entity) -> String {
@@ -397,8 +454,17 @@ impl<'tu> Parser<'tu> {
                 .chars(ty, name, &param_name)
                 .or_else(|| self.single(ty, name, &param_name))
                 .or_else(|| self.array(ty, name, &param_name))
+                .or_else(|| self.filled(ty, name, &param_name))
                 .or_else(|| self.param(ty, &param_name))
             {
+                // Sets were not wrapped at first: a defaulted one stays left out, so that
+                // signatures do not change.
+                Some(p)
+                    if has_default_value(arg)
+                        && matches!(&p.ty, Ty::Container(s, _) if matches!(**s, Shape::Set(_))) =>
+                {
+                    break;
+                }
                 Some(p) => params.push(p),
                 // A trailing parameter with a default can simply be left out.
                 None if has_default_value(arg) => break,
@@ -456,6 +522,30 @@ impl<'tu> Parser<'tu> {
             out,
             pointer: true,
             spelling: element.get_canonical_type().get_display_name(),
+        })
+    }
+
+    /// A fixed-size array listed in [`FILLED`].
+    fn filled(&mut self, ty: Type<'tu>, function: &str, name: &str) -> Option<Param> {
+        let &(.., count) = FILLED.iter().find(|f| f.0 == function && f.1 == name)?;
+        let canonical = ty.get_canonical_type();
+        if canonical.get_kind() != TypeKind::ConstantArray {
+            return None;
+        }
+        let size = canonical.get_size()?;
+        let Ty::Record(record) = self.value(canonical.get_element_type()?)? else {
+            return None;
+        };
+        Some(Param {
+            name: name.to_owned(),
+            ty: Ty::Filled {
+                record,
+                size,
+                count: count.to_owned(),
+            },
+            out: true,
+            pointer: false,
+            spelling: String::new(),
         })
     }
 
@@ -585,7 +675,7 @@ impl<'tu> Parser<'tu> {
             None => self.shape(canonical)?,
         };
         let readable = match &shape {
-            Shape::Array(e) => e.is_value(),
+            Shape::Array(e) | Shape::Set(e) => e.is_value(),
             Shape::Table(k, v) => k.is_value() && v.is_value(),
             Shape::Optional(_) => false,
             _ => return None,
@@ -641,6 +731,7 @@ impl<'tu> Parser<'tu> {
                     return Some(Shape::Pair(self.element(a)?, self.element(b)?));
                 }
                 ("GS::Array", &[e, ..]) => return Some(Shape::Array(self.element(e)?)),
+                ("GS::HashSet", &[e, ..]) => return Some(Shape::Set(self.element(e)?)),
                 ("GS::HashTable", &[k, v, ..]) => {
                     return Some(Shape::Table(self.element(k)?, self.element(v)?));
                 }
@@ -669,7 +760,7 @@ impl<'tu> Parser<'tu> {
     /// What a container can hold.
     fn element(&mut self, ty: Type<'tu>) -> Option<Box<Shape>> {
         self.shape(ty)
-            .filter(|s| !matches!(s, Shape::Table(..) | Shape::Optional(_)))
+            .filter(|s| !matches!(s, Shape::Table(..) | Shape::Set(_) | Shape::Optional(_)))
             .map(Box::new)
     }
 
@@ -767,33 +858,16 @@ impl<'tu> Parser<'tu> {
             if field_name.starts_with("filler") || field_name.starts_with("reserved") {
                 continue;
             }
-            let canonical = ty.get_canonical_type();
-            let kind = if canonical.get_kind() == TypeKind::ConstantArray {
-                match canonical
-                    .get_element_type()
-                    .map(|e| e.get_canonical_type().get_kind())
-                {
-                    Some(TypeKind::CharS) => Some(FieldTy::CString),
-                    _ if ty
-                        .get_element_type()
-                        .is_some_and(|e| e.get_display_name().ends_with("uchar_t")) =>
-                    {
-                        Some(FieldTy::UString)
-                    }
-                    _ => None,
-                }
-            } else {
-                self.value(ty).map(FieldTy::Value)
-            };
-            match kind {
-                // Arrays of records and file paths are not exposed as fields yet.
-                Some(FieldTy::Value(Ty::RecordArray(_) | Ty::Location | Ty::LocationArray))
-                | None => {}
-                Some(ty) => fields.push(Field {
+            // Nothing to assign, and nothing the other accessors can do with a `const` field.
+            let constant = ty.get_canonical_type().is_const_qualified();
+            if let Some(ty) = self.field(ty, is_union || self.in_union.contains(name))
+                && !constant
+            {
+                fields.push(Field {
                     name: field_name,
                     ty,
                     doc: documentation(field),
-                }),
+                });
             }
         }
         crate::model::Record {
@@ -803,5 +877,130 @@ impl<'tu> Parser<'tu> {
             fields,
             doc: documentation(entity),
         }
+    }
+
+    /// How a struct field is exposed. With `in_union`, fields added after the first ones are
+    /// left out if reading them follows a pointer.
+    fn field(&mut self, ty: Type<'tu>, in_union: bool) -> Option<FieldTy> {
+        let canonical = ty.get_canonical_type();
+        match canonical.get_kind() {
+            TypeKind::ConstantArray => {
+                let element = canonical.get_element_type()?;
+                if element.get_canonical_type().get_kind() == TypeKind::CharS {
+                    return Some(FieldTy::CString);
+                }
+                if ty
+                    .get_element_type()
+                    .is_some_and(|e| e.get_display_name().ends_with("uchar_t"))
+                {
+                    return Some(FieldTy::UString);
+                }
+                let size = canonical.get_size()?;
+                match self.value(element)? {
+                    value @ (Ty::Scalar(_) | Ty::Guid | Ty::Record(_)) => {
+                        Some(FieldTy::Fixed(value, size))
+                    }
+                    _ => None,
+                }
+            }
+            TypeKind::Pointer => {
+                let pointee = canonical.get_pointee_type()?;
+                if in_union || pointee.is_const_qualified() {
+                    return None;
+                }
+                let pointee = pointee.get_canonical_type();
+                if pointee.get_kind() != TypeKind::Record {
+                    return None;
+                }
+                match qualified(&pointee.get_declaration()?).as_str() {
+                    "IO::Location" => Some(FieldTy::Pointer(Ty::Location)),
+                    "GS::UniString" => Some(FieldTy::Pointer(Ty::UniString)),
+                    _ => None,
+                }
+            }
+            // Plain `char` fields hold small numbers and flags.
+            TypeKind::CharS | TypeKind::CharU => Some(FieldTy::Value(Ty::Scalar(Scalar::Int {
+                bits: 8,
+                signed: true,
+            }))),
+            TypeKind::Record => self.record_field(canonical, in_union),
+            _ => self.value(ty).map(FieldTy::Value),
+        }
+    }
+
+    fn record_field(&mut self, ty: Type<'tu>, in_union: bool) -> Option<FieldTy> {
+        let argument = || -> Option<Type<'tu>> {
+            ty.get_template_argument_types()?.first().copied().flatten()
+        };
+        match qualified(&ty.get_declaration()?).as_str() {
+            "APIOptional" => {
+                let value = argument()?.get_canonical_type();
+                let is_variant = value
+                    .get_declaration()
+                    .is_some_and(|d| qualified(&d) == "APIVariant");
+                let alternatives = if is_variant {
+                    self.alternatives(&value.get_display_name())?
+                } else {
+                    match self.value(value)? {
+                        value @ (Ty::Scalar(_) | Ty::Record(_)) => vec![value],
+                        _ => return None,
+                    }
+                };
+                Some(FieldTy::Overridden(alternatives))
+            }
+            "GS::Optional" => {
+                let shape = self.shape(argument()?)?;
+                let follows = !matches!(shape, Shape::Value(Ty::Scalar(_) | Ty::Guid));
+                // Copying a memo would share its handles.
+                if shape.holds("API_ElementMemo") || (in_union && follows) {
+                    return None;
+                }
+                matches!(
+                    shape,
+                    Shape::Value(_) | Shape::GsGuid | Shape::Array(_) | Shape::Set(_)
+                )
+                .then_some(FieldTy::Optional(shape))
+            }
+            "GS::Array" | "GS::HashSet" | "GS::HashTable" => {
+                if matches!(self.value(ty), Some(Ty::GuidArray)) {
+                    return Some(FieldTy::Value(Ty::GuidArray));
+                }
+                let shape = self.shape(ty)?;
+                (!in_union && !shape.holds("API_ElementMemo")).then_some(FieldTy::Container(shape))
+            }
+            "GS::Guid" => Some(FieldTy::GsGuid),
+            _ => match self.value(ty)? {
+                Ty::Location if in_union => None,
+                value => Some(FieldTy::Value(value)),
+            },
+        }
+    }
+
+    /// The two `APIVariant`s the DevKit uses: a pen or attribute index, or else a color.
+    fn alternatives(&mut self, spelling: &str) -> Option<Vec<Ty>> {
+        let (first, second) = spelling
+            .strip_suffix('>')?
+            .split_once('<')?
+            .1
+            .split_once(", ")?;
+        let first = match first {
+            "short" => Ty::Scalar(Scalar::Int {
+                bits: 16,
+                signed: true,
+            }),
+            "API_AttributeIndex" => Ty::Record(first.to_owned()),
+            _ => return None,
+        };
+        if second != "API_RGBColor" {
+            return None;
+        }
+        let alternatives = vec![first, Ty::Record(second.to_owned())];
+        for ty in &alternatives {
+            if let Ty::Record(name) = ty {
+                self.definitions.get(name)?;
+                self.wanted.insert(name.clone());
+            }
+        }
+        Some(alternatives)
     }
 }

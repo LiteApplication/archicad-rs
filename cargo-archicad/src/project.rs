@@ -21,13 +21,97 @@ pub struct FileType {
     pub methods: u16,
 }
 
+/// An SVG image compiled into the add-on, for dialogs and pet palettes.
+#[derive(Debug, PartialEq)]
+pub struct Icon {
+    pub name: String,
+    /// Relative to the package's folder.
+    pub file: PathBuf,
+    /// Width and height in pixels.
+    pub size: u16,
+}
+
+fn icons(config: &Value) -> Result<Vec<Icon>> {
+    let mut icons: Vec<Icon> = Vec::new();
+    for item in config["icons"].as_array().into_iter().flatten() {
+        let (Some(name), Some(file)) = (item["name"].as_str(), item["file"].as_str()) else {
+            return Err("every icon needs a `name` and a `file`".into());
+        };
+        if name.is_empty() || icons.iter().any(|other| other.name == name) {
+            return Err(format!(
+                "icon names must be unique and not empty: \"{name}\""
+            ));
+        }
+        let file = PathBuf::from(file);
+        if !file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        {
+            return Err(format!("icon \"{name}\" must be an .svg file"));
+        }
+        let size = match &item["size"] {
+            Value::Null => 16,
+            value => value
+                .as_u64()
+                .and_then(|v| u16::try_from(v).ok())
+                .filter(|v| (8..=128).contains(v))
+                .ok_or(format!("the `size` of icon \"{name}\" is 8 to 128 pixels"))?,
+        };
+        icons.push(Icon {
+            name: name.to_owned(),
+            file,
+            size,
+        });
+    }
+    Ok(icons)
+}
+
 /// What the add-on takes part in, which Archicad asks before loading it.
 #[derive(Debug, Default, PartialEq)]
 pub struct Integration {
     pub property_visibility: bool,
     pub classification_visibility: bool,
     pub settings_dialogs: Vec<String>,
+    pub settings_page: Option<SettingsPage>,
     pub file_types: Vec<FileType>,
+    pub publish_formats: Vec<PublishFormat>,
+}
+
+/// A format the add-on offers in the Publisher.
+#[derive(Debug, PartialEq)]
+pub struct PublishFormat {
+    pub id: String,
+    pub label: String,
+    pub extension: String,
+}
+
+/// cpp/documentation.cpp of `archicad` has this many callbacks.
+const MAX_PUBLISH_FORMATS: usize = 8;
+
+fn publish_formats(config: &Value) -> Result<Vec<PublishFormat>> {
+    let mut formats: Vec<PublishFormat> = Vec::new();
+    for item in config["publish-formats"].as_array().into_iter().flatten() {
+        let text = |key: &str| {
+            item[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or(format!("every publish format needs an `{key}`"))
+        };
+        let format = PublishFormat {
+            id: text("id")?,
+            label: text("label")?,
+            extension: text("extension")?,
+        };
+        if formats.iter().any(|other| other.id == format.id) {
+            return Err(format!("two publish formats have the id \"{}\"", format.id));
+        }
+        formats.push(format);
+    }
+    if formats.len() > MAX_PUBLISH_FORMATS {
+        return Err(format!("at most {MAX_PUBLISH_FORMATS} publish formats"));
+    }
+    Ok(formats)
 }
 
 /// Names of `methods`, in the order of their flag bits.
@@ -61,6 +145,103 @@ const SETTINGS_TOOLS: [&str; 17] = [
     "stair",
     "railing",
 ];
+
+/// A page of fields added to tool settings dialogs.
+#[derive(Debug, PartialEq)]
+pub struct SettingsPage {
+    pub title: String,
+    /// One of the names in `icons`.
+    pub icon: String,
+    pub tools: Vec<String>,
+    pub fields: Vec<PageField>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct PageField {
+    pub id: String,
+    pub label: String,
+    /// `text`, `checkbox` or `choice`.
+    pub kind: String,
+    pub options: Vec<String>,
+}
+
+fn settings_page(config: &Value) -> Result<Option<SettingsPage>> {
+    let page = &config["settings-page"];
+    if page.is_null() {
+        return Ok(None);
+    }
+    let text = |value: &Value, what: &str| {
+        value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or(format!("`settings-page` needs {what}"))
+    };
+    let mut tools = Vec::new();
+    for tool in page["tools"].as_array().into_iter().flatten() {
+        // Archicad has no custom pages for elements made of other elements.
+        match tool.as_str() {
+            Some(name)
+                if SETTINGS_TOOLS.contains(&name)
+                    && !["curtain-wall", "stair", "railing"].contains(&name) =>
+            {
+                tools.push(name.to_owned());
+            }
+            _ => {
+                return Err(format!(
+                    "`settings-page` cannot be added to the tool {tool}"
+                ));
+            }
+        }
+    }
+    if tools.is_empty() {
+        return Err("`settings-page` needs `tools`".into());
+    }
+    let mut fields: Vec<PageField> = Vec::new();
+    for item in page["fields"].as_array().into_iter().flatten() {
+        let id = text(&item["id"], "an `id` on every field")?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if !id.chars().all(plain) || fields.iter().any(|other| other.id == id) {
+            return Err(format!(
+                "field ids are distinct words of letters, digits, `-` and `_`: \"{id}\""
+            ));
+        }
+        let label = text(&item["label"], "a `label` on every field")?;
+        let kind = text(&item["kind"], "a `kind` on every field")?;
+        let mut options = Vec::new();
+        for option in item["options"].as_array().into_iter().flatten() {
+            let option = text(option, "text as `options`")?;
+            if option.contains('|') {
+                return Err(format!("options cannot contain `|`: \"{option}\""));
+            }
+            options.push(option);
+        }
+        match kind.as_str() {
+            "text" | "checkbox" if options.is_empty() => {}
+            "choice" if !options.is_empty() => {}
+            _ => {
+                return Err(format!(
+                    "field \"{id}\": `kind` is `text`, `checkbox`, or `choice` with `options`"
+                ));
+            }
+        }
+        fields.push(PageField {
+            id,
+            label,
+            kind,
+            options,
+        });
+    }
+    if fields.is_empty() || fields.len() > 16 {
+        return Err("`settings-page` needs between 1 and 16 `fields`".into());
+    }
+    Ok(Some(SettingsPage {
+        title: text(&page["title"], "a `title`")?,
+        icon: text(&page["icon"], "an `icon`")?,
+        tools,
+        fields,
+    }))
+}
 
 fn integration(config: &Value) -> Result<Integration> {
     let flag = |key: &str| match &config[key] {
@@ -119,7 +300,9 @@ fn integration(config: &Value) -> Result<Integration> {
         property_visibility: flag("property-visibility")?,
         classification_visibility: flag("classification-visibility")?,
         settings_dialogs,
+        settings_page: settings_page(config)?,
         file_types,
+        publish_formats: publish_formats(config)?,
     })
 }
 
@@ -135,6 +318,7 @@ pub struct Project {
     pub local_id: u32,
     pub menu: Vec<MenuItem>,
     pub integration: Integration,
+    pub icons: Vec<Icon>,
     /// Menu bar entry that holds the add-on's submenu. Add-ons giving the same title share it.
     pub menu_title: String,
     /// Archicad version, from the `v<N>` feature of the `archicad` dependency.
@@ -219,10 +403,17 @@ impl Project {
             menu.push(MenuItem { id: item_id, label });
         }
 
+        let manifest: PathBuf = text(&package["manifest_path"])
+            .ok_or("no manifest path")?
+            .into();
+        let mut icons = icons(config)?;
+        for icon in &mut icons {
+            // An absolute path stays as it is.
+            icon.file = manifest.with_file_name("").join(&icon.file);
+        }
+
         Ok(Project {
-            manifest: text(&package["manifest_path"])
-                .ok_or("no manifest path")?
-                .into(),
+            manifest,
             target_dir: text(&metadata["target_directory"])
                 .ok_or("no target directory")?
                 .into(),
@@ -238,6 +429,7 @@ impl Project {
             local_id: id("local-id")?,
             menu,
             integration: integration(config)?,
+            icons,
             menu_title: text(&config["menu-title"]).unwrap_or_else(|| "Extensions".into()),
             archicad: major,
             devkit_win: text(&devkit["win"])
@@ -287,6 +479,35 @@ mod tests {
         assert!(found.property_visibility && !found.classification_visibility);
         assert_eq!(found.file_types[0].methods, 0x9);
         assert!(integration(&serde_json::json!({ "settings-dialogs": ["sofa"] })).is_err());
+    }
+
+    #[test]
+    fn settings_page_is_read() {
+        let page = |tool: &str, kind: &str| {
+            serde_json::json!({ "settings-page": {
+                "title": "Notes", "icon": "note", "tools": [tool],
+                "fields": [{ "id": "a", "label": "A", "kind": kind }],
+            }})
+        };
+        let found = settings_page(&page("wall", "text")).unwrap().unwrap();
+        assert_eq!(found.fields[0].kind, "text");
+        assert!(settings_page(&page("stair", "text")).is_err());
+        assert!(settings_page(&page("wall", "choice")).is_err());
+    }
+
+    #[test]
+    fn icons_are_read() {
+        let config = serde_json::json!({ "icons": [{ "name": "a", "file": "i/a.svg" }] });
+        assert_eq!(
+            icons(&config).unwrap(),
+            [Icon {
+                name: "a".into(),
+                file: "i/a.svg".into(),
+                size: 16
+            }]
+        );
+        let png = serde_json::json!({ "icons": [{ "name": "a", "file": "a.png" }] });
+        assert!(icons(&png).is_err());
     }
 
     #[test]

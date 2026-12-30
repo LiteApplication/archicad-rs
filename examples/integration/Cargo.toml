@@ -17,7 +17,15 @@ developer-id = 1
 local-id = 30
 menu = [
     { id = "toggle", label = "Hide or show custom properties" },
+    { id = "notes", label = "Show notes of selected elements" },
 ]
+icons = [{ name = "note", file = "icons/note.svg" }]
+# A page of your own in the wall and slab settings dialogs.
+settings-page = { title = "Notes", icon = "note", tools = ["wall", "slab"], fields = [
+    { id = "note", label = "Note", kind = "text" },
+    { id = "checked", label = "Checked", kind = "checkbox" },
+    { id = "stage", label = "Stage", kind = "choice", options = ["Draft", "Final"] },
+] }
 property-visibility = true
 settings-dialogs = ["wall"]
 file-types = [

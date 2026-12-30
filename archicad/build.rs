@@ -57,16 +57,18 @@ fn main() {
     }
 
     // Feature areas of the core, each with its own bridge and C++ file.
-    const FEATURES: [&str; 12] = [
+    const FEATURES: [&str; 14] = [
         "body",
         "callbacks",
         "commands",
         "dialogs",
+        "documentation",
         "drawing",
         "element",
         "events",
         "input",
         "integration",
+        "organize",
         "preferences",
         "project",
         "properties",

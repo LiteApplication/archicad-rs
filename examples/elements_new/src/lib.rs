@@ -218,17 +218,24 @@ fn assemblies() -> Result<()> {
     // One undo step each: Archicad can refuse one without losing the others.
     undoable!("Create curtain wall", {
         create!(CurtainWall {
-            points: [(x, y), (x + 6.0, y), (x + 9.0, y + 3.0)]
+            points: [(x, y), (x + 6.0, y), (x + 9.0, y + 3.0)],
+            height: 6.0,
+            column_widths: [1.2],
+            row_heights: [2.2, 0.8]
         })?;
     })?;
     undoable!("Create stair", {
         create!(Stair {
-            baseline: [(x, y + 5.0), (x + 5.0, y + 5.0)]
+            baseline: [(x, y + 5.0), (x + 5.0, y + 5.0)],
+            height: 3.0,
+            width: 1.2,
+            tread_depth: 0.28
         })?;
     })?;
     undoable!("Create railing", {
         create!(Railing {
-            points: [(x, y + 8.0), (x + 4.0, y + 8.0), (x + 6.0, y + 10.0)]
+            points: [(x, y + 8.0), (x + 4.0, y + 8.0), (x + 6.0, y + 10.0)],
+            height: 1.1
         })?;
     })
 }

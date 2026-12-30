@@ -1,12 +1,13 @@
 //! A modal dialog that asks for the values of a wall, one with tabs, a table and a tree,
 //! and a palette that stays open and can be docked.
-use archicad::dialogs::{self, Dialog, Palette};
-use archicad::{Result, alert, create, undoable};
+use archicad::dialogs::{self, Dialog, Palette, PetPalette};
+use archicad::{Result, alert, create, report, undoable};
 
 archicad::menu_addon! {
     "dialog" => ask_and_create,
     "tabs" => tabbed,
     "palette" => show_palette,
+    "pet" => pet_palette,
 }
 
 const PALETTE: &str = "Wall tools";
@@ -112,6 +113,8 @@ fn tabbed() -> Result<()> {
             ],
             0,
         )
+        .sortable()
+        .icons(&["room", "room", "room"])
         .multi_table(
             "Export",
             &["Format", "Extension"],
@@ -120,6 +123,18 @@ fn tabbed() -> Result<()> {
         )
         .tab("Tree")
         .tree("Place", &items, Some(2))
+        .icons(&["", "floor", "room", "room", "floor", ""])
+        .tab("Checkboxes")
+        .check_tree(
+            "Layers",
+            &[
+                (0, "Structure"),
+                (1, "Walls"),
+                (1, "Slabs"),
+                (0, "Annotations"),
+            ],
+            &[1, 2],
+        )
         .on_change(|form| {
             // Exporting is offered only once a room, not a floor, is picked.
             let room = matches!(form.choice("Place"), Some(2 | 3));
@@ -132,10 +147,18 @@ fn tabbed() -> Result<()> {
     let place = answer.choice("Place").map_or("nothing", |i| items[i].1);
     alert!(
         "Rooms",
-        "Table row {:?}, tree item {place}, formats {:?}",
+        "Table row {:?}, tree item {place}, formats {:?}, checked layers {:?}",
         answer.choice("Room"),
-        answer.selected("Export").unwrap_or_default()
+        answer.selected("Export").unwrap_or_default(),
+        answer.selected("Layers").unwrap_or_default()
     )
+}
+
+fn pet_palette() -> Result<()> {
+    PetPalette::new()
+        .item("wall")
+        .item("square")
+        .show(|index| report!("pet palette item {index}"))
 }
 
 fn show_palette() -> Result<()> {

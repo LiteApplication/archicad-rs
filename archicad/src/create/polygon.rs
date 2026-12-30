@@ -50,7 +50,7 @@ impl CurvedEdge {
 /// What crosses into C++: the contours one after the other.
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 #[derive(Debug, Default)]
-pub(super) struct Shape {
+pub(crate) struct Shape {
     /// x, y, x, y...; a closed contour repeats its first corner.
     pub coords: Vec<f64>,
     /// The position (from 1) of the last corner of each contour.
@@ -166,7 +166,7 @@ fn level(points: &[(f64, f64)]) -> Vec<Point> {
 }
 
 /// An outline with its holes.
-pub(super) fn closed(
+pub(crate) fn closed(
     outline: &[(f64, f64)],
     holes: &[Vec<(f64, f64)>],
     curves: &[CurvedEdge],
@@ -198,7 +198,7 @@ pub(super) fn closed_with_heights(
 }
 
 /// An open chain of edges.
-pub(super) fn open(points: &[(f64, f64)], curves: &[CurvedEdge]) -> Result<Shape> {
+pub(crate) fn open(points: &[(f64, f64)], curves: &[CurvedEdge]) -> Result<Shape> {
     if points.len() < 2 {
         return error("a line of edges needs at least two points");
     }

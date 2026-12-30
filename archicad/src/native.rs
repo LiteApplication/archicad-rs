@@ -214,18 +214,30 @@ pub(crate) mod ffi {
             ends: &[i32],
             arcs: &[f64],
             height: f64,
+            level: f64,
+            columns: &[f64],
+            rows: &[f64],
+            flipped: f64,
             story: f64,
         ) -> Result<ArcGuid>;
         fn arc_create_stair(
             points: &[f64],
             ends: &[i32],
             arcs: &[f64],
+            height: f64,
+            width: f64,
+            steps: i32,
+            riser_height: f64,
+            tread_depth: f64,
+            level: f64,
             story: f64,
         ) -> Result<ArcGuid>;
         fn arc_create_railing(
             points: &[f64],
             ends: &[i32],
             arcs: &[f64],
+            height: f64,
+            level: f64,
             story: f64,
         ) -> Result<ArcGuid>;
         fn arc_create_wall_dimension(wall: &ArcGuid, x: f64, y: f64, story: f64)

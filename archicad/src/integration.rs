@@ -1,5 +1,6 @@
 //! Taking part in Archicad's own user interface: your file formats in the Open and Save dialogs,
-//! hiding properties and classifications, and hearing about tool settings dialogs.
+//! hiding properties and classifications, your own page in tool settings dialogs, and hearing about
+//! those dialogs.
 //!
 //! Archicad asks what an add-on takes part in before loading it, so declare that in Cargo.toml:
 //!
@@ -52,6 +53,27 @@
 //!
 //! Elements created while opening or merging have to be made inside
 //! [`undoable()`](crate::undoable()). A handler's error is shown to the user.
+//!
+//! # Settings page
+//!
+//! A page of text fields, checkboxes and pop-ups in the settings dialogs of the listed tools. It
+//! needs an icon from `icons`:
+//!
+//! ```toml
+//! [package.metadata.archicad]
+//! icons = [{ name = "note", file = "icons/note.svg" }]
+//! settings-page = { title = "Notes", icon = "note", tools = ["wall", "slab"], fields = [
+//!     { id = "note", label = "Note", kind = "text" },
+//!     { id = "checked", label = "Checked", kind = "checkbox" },
+//!     { id = "stage", label = "Stage", kind = "choice", options = ["Draft", "Final"] },
+//! ] }
+//! ```
+//!
+//! Archicad applies the values with the dialog's other settings, to the selected elements or to the
+//! tool's defaults, and [`settings_page_values`] reads them from an element. With several elements
+//! selected, changing a field gives all of them the same page. The values are stored as the element's
+//! [tag](crate::create::composite::set_tag), so `set_tag` replaces them. Archicad has no such pages
+//! for curtain walls, stairs and railings. The add-on must be loaded at start, as below.
 //!
 //! # Visibility and settings dialogs
 //!
@@ -196,6 +218,20 @@ pub fn refresh_classification_visibility() -> Result<()> {
     native!(bridge::ffi::arc_integration_refresh(true))
 }
 
+/// What the user entered on the add-on's settings page for an element: field ids and values.
+/// Fields never changed are missing, and a checkbox is `true` or `false`.
+pub fn settings_page_values(element: Guid) -> Result<Vec<(String, String)>> {
+    let tag = crate::create::composite::tag(element)?;
+    Ok(tag.as_deref().map(page_values).unwrap_or_default())
+}
+
+fn page_values(tag: &str) -> Vec<(String, String)> {
+    tag.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, value)| (id.to_owned(), value.to_owned()))
+        .collect()
+}
+
 /// Hears when a settings dialog of one of the `settings-dialogs` tools opens or closes.
 /// Errors are written to the report window.
 pub fn on_settings_dialog(
@@ -316,6 +352,17 @@ mod from_host {
 mod tests {
     use super::from_host::*;
     use super::*;
+
+    #[test]
+    fn page_values_are_lines_of_the_tag() {
+        assert_eq!(
+            page_values("note\ta b\nchecked\ttrue\nplain tag"),
+            [
+                ("note".to_owned(), "a b".to_owned()),
+                ("checked".to_owned(), "true".to_owned()),
+            ]
+        );
+    }
 
     #[test]
     fn operations_follow_the_devkit_numbers() {

@@ -69,6 +69,13 @@ pub enum Ty {
     Count,
     /// An input passed by address that may be left out (a null pointer).
     OptionalScalar(Scalar),
+    /// An array of structs of fixed size that the callee fills, with the size and the name of
+    /// the parameter telling how many it filled.
+    Filled {
+        record: String,
+        size: usize,
+        count: String,
+    },
 }
 
 /// The contents of a container, which crosses as parallel vectors.
@@ -80,6 +87,8 @@ pub enum Shape {
     GsGuid,
     Pair(Box<Shape>, Box<Shape>),
     Array(Box<Shape>),
+    /// `GS::HashSet`, which crosses like an array.
+    Set(Box<Shape>),
     /// `GS::ArrayFB`, with its capacity.
     Fixed(Box<Shape>, usize),
     Table(Box<Shape>, Box<Shape>),
@@ -89,6 +98,18 @@ pub enum Shape {
 impl Shape {
     pub fn is_value(&self) -> bool {
         matches!(self, Shape::Value(_) | Shape::GsGuid)
+    }
+
+    /// Whether the struct `name` is held anywhere inside.
+    pub fn holds(&self, name: &str) -> bool {
+        match self {
+            Shape::Value(ty) => matches!(ty, Ty::Record(r) if r == name),
+            Shape::GsGuid => false,
+            Shape::Array(e) | Shape::Set(e) | Shape::Fixed(e, _) | Shape::Optional(e) => {
+                e.holds(name)
+            }
+            Shape::Pair(a, b) | Shape::Table(a, b) => a.holds(name) || b.holds(name),
+        }
     }
 }
 
@@ -127,6 +148,18 @@ pub enum FieldTy {
     CString,
     /// `GS::uchar_t[N]`
     UString,
+    /// A `GS::Guid`.
+    GsGuid,
+    /// A `T[N]` of numbers, GUIDs or structs, and `N`.
+    Fixed(Ty, usize),
+    /// An `IO::Location *` or `GS::UniString *` to a single value.
+    Pointer(Ty),
+    /// A GS container held by value.
+    Container(Shape),
+    /// `GS::Optional`.
+    Optional(Shape),
+    /// `APIOptional`, with the alternatives of its `APIVariant` or else its single type.
+    Overridden(Vec<Ty>),
 }
 
 #[derive(Debug, Clone)]

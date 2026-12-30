@@ -22,8 +22,14 @@
 //! ```
 //!
 //! A vertex, edge or normal belongs to the body that made it.
+//!
+//! [`Solid`] makes the common shapes without any of this: boxes, cylinders, spheres, and
+//! profiles that are extruded, revolved or swept along a path.
 #[cfg(archicad_native)]
 mod bridge;
+mod solid;
+
+pub use solid::Solid;
 
 use std::collections::HashMap;
 use std::ops::Neg;
@@ -58,12 +64,24 @@ impl Neg for Normal {
     }
 }
 
+/// How the edges of a Morph are drawn and shaded. It applies to the whole element.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edges {
+    /// Hidden, with the faces shaded as one curved surface. Suits spheres.
+    Smooth,
+    /// Hidden, with flat faces.
+    Hidden,
+    /// Drawn, with flat faces.
+    Visible,
+}
+
 /// A body being built. Archicad's data for it is released when this is dropped.
 pub struct Body {
     #[cfg(archicad_native)]
     data: cxx::UniquePtr<bridge::ffi::ArcBody>,
     /// The edges made so far, by the vertices they join.
     edges: HashMap<(Vertex, Vertex), Edge>,
+    style: Option<Edges>,
 }
 
 impl Body {
@@ -74,12 +92,18 @@ impl Body {
             Ok(Body {
                 data: bridge::ffi::arc_body_new()?,
                 edges: HashMap::new(),
+                style: None,
             })
         }
         #[cfg(not(archicad_native))]
         {
             Err(Error::NoHost)
         }
+    }
+
+    /// Sets how the edges of the Morph look, instead of the setting of the Morph tool.
+    pub fn set_edges(&mut self, edges: Edges) {
+        self.style = Some(edges);
     }
 
     /// Adds a corner, relative to the body's own origin.
@@ -145,7 +169,16 @@ impl Body {
     #[cfg_attr(not(archicad_native), allow(unused_mut))]
     pub fn into_morph(mut self, at: (f64, f64, f64), story: Option<i16>) -> Result<Guid> {
         let story = story.map_or(f64::NAN, f64::from);
-        native!(self.data.pin_mut().create_morph(at.0, at.1, at.2, story))
+        let edges = self.style.map_or(0, |style| match style {
+            Edges::Smooth => 1,
+            Edges::Hidden => 2,
+            Edges::Visible => 3,
+        });
+        native!(
+            self.data
+                .pin_mut()
+                .create_morph(at.0, at.1, at.2, story, edges)
+        )
     }
 }
 

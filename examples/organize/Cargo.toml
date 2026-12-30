@@ -1,0 +1,25 @@
+[package]
+name = "example-organize"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Organize Example"
+description = "Stories, layer combinations, locking, renovation status, issues and libraries"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 32
+menu = [
+    { id = "overview", label = "Report libraries, hotlinks and issues" },
+    { id = "lock", label = "Lock and send selection to back" },
+    { id = "unlock", label = "Unlock selection" },
+    { id = "demolish", label = "Mark selection as demolished" },
+    { id = "issue", label = "Open an issue for the selection" },
+    { id = "layers", label = "Save layer states" },
+]

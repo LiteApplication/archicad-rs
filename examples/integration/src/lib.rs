@@ -1,4 +1,5 @@
-//! A file format in the Open and Save dialogs, hidden properties and settings dialogs.
+//! A file format in the Open and Save dialogs, hidden properties, a settings page and settings
+//! dialog notifications.
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
@@ -8,6 +9,7 @@ use archicad::{Error, Guid, Result, alert, properties, report};
 archicad::menu_addon! {
     load => setup,
     "toggle" => toggle,
+    "notes" => notes,
 }
 
 thread_local! {
@@ -51,6 +53,16 @@ fn file(request: &FileRequest) -> Result<()> {
         }
         other => Err(Error::Other(format!("{other:?} is not supported"))),
     }
+}
+
+/// Reports what was entered on the Notes page of the wall and slab settings.
+fn notes() -> Result<()> {
+    for element in archicad::selection()? {
+        for (field, value) in integration::settings_page_values(element)? {
+            report!("{element} {field}: {value}")?;
+        }
+    }
+    Ok(())
 }
 
 /// Hides the custom properties of the selected element's kind, or shows them again.

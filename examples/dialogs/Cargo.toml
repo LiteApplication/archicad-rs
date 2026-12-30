@@ -11,7 +11,7 @@ archicad.workspace = true
 
 [package.metadata.archicad]
 name = "Dialogs Example"
-description = "Modal dialogs with tabs, tables and trees, and a dockable palette"
+description = "Modal dialogs with tabs, tables and trees, a dockable palette and a pet palette"
 # Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
 developer-id = 1
 local-id = 23
@@ -19,4 +19,11 @@ menu = [
     { id = "dialog", label = "Create a wall..." },
     { id = "tabs", label = "Tabs, tables and trees..." },
     { id = "palette", label = "Show the palette" },
+    { id = "pet", label = "Pet palette" },
+]
+icons = [
+    { name = "floor", file = "icons/floor.svg" },
+    { name = "room", file = "icons/room.svg" },
+    { name = "wall", file = "icons/wall.svg", size = 22 },
+    { name = "square", file = "icons/square.svg", size = 22 },
 ]

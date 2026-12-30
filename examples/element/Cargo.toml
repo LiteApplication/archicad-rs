@@ -11,7 +11,7 @@ archicad.workspace = true
 
 [package.metadata.archicad]
 name = "Element Example"
-description = "Reading, moving, resizing and selecting existing elements"
+description = "Reading, changing, copying and selecting existing elements"
 # Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
 developer-id = 1
 local-id = 5
@@ -21,4 +21,9 @@ menu = [
     { id = "taller", label = "Make walls and columns 0.5 m taller" },
     { id = "wider", label = "Make walls, columns and objects 10 cm wider" },
     { id = "walls", label = "Keep only the walls selected" },
+    { id = "copy", label = "Copy the selection 2 m along X" },
+    { id = "quarter", label = "Copy the selection, turned a quarter around the origin" },
+    { id = "upstairs", label = "Move the selection one story up" },
+    { id = "reverse", label = "Reverse the selected walls" },
+    { id = "hole", label = "Cut holes in the selected slabs" },
 ]

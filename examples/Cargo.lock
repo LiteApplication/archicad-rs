@@ -210,6 +210,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-documentation"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
 name = "example-element"
 version = "0.1.0"
 dependencies = [
@@ -246,6 +253,13 @@ dependencies = [
 
 [[package]]
 name = "example-menu"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
+name = "example-organize"
 version = "0.1.0"
 dependencies = [
  "archicad",

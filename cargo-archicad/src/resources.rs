@@ -1,10 +1,14 @@
 //! The add-on's resources: name, identifier and menu, compiled with Graphisoft's ResConv.
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::project::{Integration, Project};
+use crate::project::{Icon, Integration, Project, SettingsPage};
 use crate::{Result, output, run};
+
+/// The `'GICN'` resource of the first icon, as cpp/dialogs.cpp of `archicad` expects.
+const FIRST_ICON: usize = 32600;
 
 /// Enable flags for a menu item, as in Graphisoft's add-on template.
 const MENU_FLAGS: &str = "^ES^EE^EI^ED^ET";
@@ -48,7 +52,168 @@ fn grc(project: &Project) -> Result<String> {
         out.push_str(&format!("  {}\n", grc_string(&string)?));
     }
     out.push_str("}\n");
+    out.push_str("\n'STR#' 32511 \"Publish formats\" {\n");
+    for string in publish_strings(project) {
+        out.push_str(&format!("  {}\n", grc_string(&string)?));
+    }
+    out.push_str("}\n");
+    out.push_str(&icon_resources(&project.icons)?);
+    if let Some(page) = &project.integration.settings_page {
+        out.push_str(&page_resources(page, &project.icons)?);
+    }
     Ok(out)
+}
+
+/// The layout cpp/documentation.cpp of `archicad` reads: the number of formats, then the id,
+/// label, extension and MIME type of each. The MIME type has to differ between add-ons.
+fn publish_strings(project: &Project) -> Vec<String> {
+    let formats = &project.integration.publish_formats;
+    let mut strings = vec![formats.len().to_string()];
+    for format in formats {
+        strings.extend([
+            format.id.clone(),
+            format.label.clone(),
+            format.extension.clone(),
+            format!(
+                "application/x-archicad-{}-{}-{}",
+                project.developer_id, project.local_id, format.id
+            ),
+        ]);
+    }
+    strings
+}
+
+/// The icon names, which `archicad` looks up, and the icons in the same order.
+fn icon_resources(icons: &[Icon]) -> Result<String> {
+    if icons.is_empty() {
+        return Ok(String::new());
+    }
+    let mut out = String::from("\n'STR#' 32520 \"Icons\" {\n");
+    for icon in icons {
+        out.push_str(&format!("  {}\n", grc_string(&icon.name)?));
+    }
+    out.push_str("}\n");
+    for (index, icon) in icons.iter().enumerate() {
+        out.push_str(&format!(
+            "\n'GICN' {} {} {{\n  \"icon{index}\"\n}}\n",
+            FIRST_ICON + index,
+            grc_string(&icon.name)?,
+        ));
+    }
+    Ok(out)
+}
+
+/// The tab page and strings of the settings page, as cpp/integration.cpp of `archicad` expects.
+fn page_resources(page: &SettingsPage, icons: &[Icon]) -> Result<String> {
+    let icon = icons
+        .iter()
+        .position(|icon| icon.name == page.icon)
+        .ok_or(format!(
+            "the `icon` of `settings-page` must be one of `icons`: \"{}\"",
+            page.icon
+        ))?;
+    let mut strings = vec![
+        page.tools.join(" "),
+        (FIRST_ICON + icon).to_string(),
+        page.fields.len().to_string(),
+    ];
+    for field in &page.fields {
+        let options = field.options.join("|");
+        strings.extend([
+            field.id.clone(),
+            field.kind.clone(),
+            if options.is_empty() {
+                "-".into()
+            } else {
+                options
+            },
+        ]);
+    }
+    let mut out = String::from("\n'STR#' 32530 \"Settings page\" {\n");
+    for string in strings {
+        out.push_str(&format!("  {}\n", grc_string(&string)?));
+    }
+    let title = grc_string(&page.title)?;
+    out.push_str(&format!(
+        "}}\n\n'STR#' 32531 \"Settings page title\" {{\n  {title}\n}}\n"
+    ));
+    let height = 16 + 28 * page.fields.len();
+    out.push_str(&format!(
+        "\n'GDLG' 32530 TabPage 0 0 444 {height} {title} {{\n"
+    ));
+    for (index, field) in page.fields.iter().enumerate() {
+        let top = 8 + 28 * index;
+        out.push_str(&format!(
+            "  LeftText 0 {} 140 16 LargePlain vCenter {}\n",
+            top + 3,
+            grc_string(&field.label)?
+        ));
+        out.push_str(&match field.kind.as_str() {
+            "checkbox" => format!("  CheckBox 150 {top} 280 22 LargePlain \"\"\n"),
+            "choice" => format!("  PopupControl 150 {top} 280 22 10 4\n"),
+            _ => format!("  TextEdit 150 {top} 280 22 LargePlain 255\n"),
+        });
+    }
+    out.push_str("}\n");
+    Ok(out)
+}
+
+/// ResConv finds the image of `"icon0"` by the size in its file name.
+fn copy_icons(dir: &Path, icons: &[Icon]) -> Result<()> {
+    for (index, icon) in icons.iter().enumerate() {
+        let size = icon.size;
+        let target = dir.join(format!("icon{index}_{size}x{size}.svg"));
+        fs::copy(&icon.file, target).map_err(|e| format!("{}: {e}", icon.file.display()))?;
+    }
+    Ok(())
+}
+
+/// ResConv names each size of an icon `I<id>&<dpi>`, which llvm-rc cannot parse. Writes them as
+/// `I<id>_<dpi>` and returns the real names, for [`restore_icon_names`].
+fn hide_icon_names(rc: &str) -> (String, Vec<String>) {
+    let mut names = Vec::new();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let lines: Vec<String> = rc
+        .lines()
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            let (Some(name), Some("ICON")) = (words.next(), words.next()) else {
+                return line.to_owned();
+            };
+            match name.strip_prefix('I').and_then(|n| n.split_once('&')) {
+                Some((id, dpi)) if number(id) && number(dpi) => {
+                    names.push(name.to_owned());
+                    line.replacen('&', "_", 1)
+                }
+                _ => line.to_owned(),
+            }
+        })
+        .collect();
+    (lines.join("\n"), names)
+}
+
+/// Renames the resources in the compiled `.res` file. The names keep their length.
+fn restore_icon_names(res: &mut [u8], names: &[String]) {
+    // Resource names are NUL terminated UTF-16.
+    let wide = |s: &str| -> Vec<u8> {
+        s.encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    for name in names {
+        let (hidden, real) = (wide(&name.replace('&', "_")), wide(name));
+        let mut start = 0;
+        while start + hidden.len() <= res.len() {
+            let end = start + hidden.len();
+            if res[start..end] == hidden[..] {
+                res[start..end].copy_from_slice(&real);
+                start = end;
+            } else {
+                start += 1;
+            }
+        }
+    }
 }
 
 /// The layout cpp/integration.cpp of `archicad` reads: visibility flags, settings tools, the number
@@ -72,6 +237,52 @@ fn integration_strings(integration: &Integration) -> Vec<String> {
         ]);
     }
     strings
+}
+
+/// ResConv leaves the flags of a dialog page as `DG_A | DG_B`, which llvm-rc cannot parse in a
+/// raw resource. Replaces them with their value, taken from the `#define`s of `header`.
+fn fold_flags(rc: &str, header: &str) -> String {
+    let defines: HashMap<&str, &str> = header
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("#define")?;
+            let rest = rest.split("//").next()?.trim();
+            let (name, value) = rest.split_once(char::is_whitespace)?;
+            Some((name, value.trim()))
+        })
+        .collect();
+    rc.lines()
+        .map(|line| {
+            if !line.contains('|') {
+                return line.to_owned();
+            }
+            line.split(',')
+                .map(|token| match flags_value(token, &defines, 0) {
+                    Some(value) if token.contains('|') => format!(" {value}"),
+                    _ => token.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The value of numbers and defined names joined with `|`.
+fn flags_value(expression: &str, defines: &HashMap<&str, &str>, depth: u32) -> Option<u32> {
+    expression.split('|').try_fold(0, |all, part| {
+        let part = part.trim().trim_matches(['(', ')']).trim();
+        let number = match part.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => part.parse().ok(),
+        };
+        let value = match number {
+            Some(number) => number,
+            None if depth < 8 => flags_value(defines.get(part)?, defines, depth + 1)?,
+            None => return None,
+        };
+        Some(all | value)
+    })
 }
 
 /// ResConv writes numbers as `0L + 1`, which llvm-rc cannot parse.
@@ -135,6 +346,7 @@ fn available(program: &str) -> bool {
 /// Preprocesses the GRC like the DevKit does, then lets ResConv convert it.
 fn resconv(devkit: &Path, dir: &Path, project: &Project, windows: bool) -> Result<()> {
     fs::write(dir.join("addon.grc"), grc(project)?).map_err(|e| e.to_string())?;
+    copy_icons(dir, &project.icons)?;
     let mut preprocess;
     if windows {
         preprocess = Command::new(if available("clang-cl") {
@@ -187,17 +399,34 @@ fn resconv(devkit: &Path, dir: &Path, project: &Project, windows: bool) -> Resul
 pub fn windows(devkit: &Path, dir: &Path, project: &Project) -> Result<PathBuf> {
     resconv(devkit, dir, project, true)?;
     let rc = fs::read_to_string(dir.join("addon.rc2")).map_err(|e| e.to_string())?;
-    let combined = format!("{}\n{}", fold_sums(&rc), version_info(project)?);
+    let mut rc = fold_sums(&rc);
+    if rc.contains('|') {
+        let header = devkit.join("Modules/DGLib/DGDefs.h");
+        // The header holds bytes that are not UTF-8.
+        let header = fs::read(&header).map_err(|e| format!("{}: {e}", header.display()))?;
+        rc = fold_flags(&rc, &String::from_utf8_lossy(&header));
+    }
+    let (rc, icon_names) = hide_icon_names(&rc);
+    let combined = format!("{rc}\n{}", version_info(project)?);
     fs::write(dir.join("addon.rc"), combined).map_err(|e| e.to_string())?;
     let compiler = if cfg!(windows) && available("rc") {
         "rc"
     } else {
         "llvm-rc"
     };
+    // A dialog page from ResConv includes the DevKit's `DGDefs.h`.
     run(Command::new(compiler)
+        .arg("/I")
+        .arg(devkit.join("Modules/DGLib"))
         .args(["/fo", "addon.res", "addon.rc"])
         .current_dir(dir))?;
-    Ok(dir.join("addon.res"))
+    let res = dir.join("addon.res");
+    if !icon_names.is_empty() {
+        let mut bytes = fs::read(&res).map_err(|e| e.to_string())?;
+        restore_icon_names(&mut bytes, &icon_names);
+        fs::write(&res, bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(res)
 }
 
 /// Fills `Contents/Resources` of a macOS bundle.
@@ -235,12 +464,32 @@ mod tests {
     }
 
     #[test]
+    fn flags_are_folded() {
+        let header = "#define\tDG_A\t\t0x0400\t// note\n#define DG_B 1\n#define DG_C (DG_B | 2)\n";
+        assert_eq!(
+            fold_flags("\t1, DG_A | DG_C,   0, \"a|b\",", header),
+            "\t1, 1027,   0, \"a|b\","
+        );
+    }
+
+    #[test]
     fn sums_are_folded() {
         assert_eq!(
             fold_sums("32500 MDID\n\t0L + 1,\n\t0L + 25"),
             "32500 MDID\n\t1L,\n\t25L"
         );
         assert_eq!(fold_sums("\t\"a + b\","), "\t\"a + b\",");
+    }
+
+    #[test]
+    fn icon_names_survive_llvm_rc() {
+        let (rc, names) = hide_icon_names("I32600&96\tICON \"icon0&96.ico\"");
+        assert_eq!(rc, "I32600_96\tICON \"icon0&96.ico\"");
+        assert_eq!(names, ["I32600&96"]);
+        let wide = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let mut res = wide("xI32600_96\0y");
+        restore_icon_names(&mut res, &names);
+        assert_eq!(res, wide("xI32600&96\0y"));
     }
 
     #[test]

@@ -42,7 +42,7 @@ mod assembly;
 pub mod composite;
 mod drafting;
 mod opening;
-mod polygon;
+pub(crate) mod polygon;
 mod shells;
 mod structure;
 

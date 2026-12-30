@@ -110,7 +110,7 @@ void ArcBody::add_polygon(rust::Slice<const std::int32_t> edges, std::int32_t no
     arc::check(ACAPI_Body_AddPolygon(data, list, normal, surface(material), index));
 }
 
-ArcGuid ArcBody::create_morph(double x, double y, double z, double story) {
+ArcGuid ArcBody::create_morph(double x, double y, double z, double story, std::int32_t edges) {
     API_Element element = {};
 #if defined(ServerMainVers_2600)
     element.header.type = API_ElemType(API_MorphID);
@@ -131,6 +131,13 @@ ArcGuid ArcBody::create_morph(double x, double y, double z, double story) {
     // derives the level above the story from it: the two do not add up.
     tmx[11] = home.elevation + z;
     element.morph.level = z;
+    // 0 keeps the setting of the Morph tool.
+    if (edges == 1)
+        element.morph.edgeType = APIMorphEdgeType_SoftHiddenEdge;
+    else if (edges == 2)
+        element.morph.edgeType = APIMorphEdgeType_HardHiddenEdge;
+    else if (edges == 3)
+        element.morph.edgeType = APIMorphEdgeType_HardVisibleEdge;
     element.header.floorInd = home.index;
 
     Memo memo;

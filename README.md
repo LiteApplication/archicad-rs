@@ -18,12 +18,12 @@ cargo add archicad --features v30
 
 | Feature | Archicad | DevKit | Generated functions | Skipped |
 |---|---|---|---|---|
-| `v30` | 30 | 30.3000 | 735 | 137 |
-| `v29` | 29 | 29.3100 | 715 | 134 |
-| `v28` | 28 | 28.4001 | 721 | 134 |
-| `v27` | 27 | 27.6003 | 730 | 132 |
-| `v26` | 26 | 26.7000 | 361 | 103 |
-| `v25` | 25 | 25.7000 | 359 | 99 |
+| `v30` | 30 | 30.3000 | 737 | 135 |
+| `v29` | 29 | 29.3100 | 717 | 132 |
+| `v28` | 28 | 28.4001 | 723 | 132 |
+| `v27` | 27 | 27.6003 | 731 | 131 |
+| `v26` | 26 | 26.7000 | 362 | 102 |
+| `v25` | 25 | 25.7000 | 361 | 97 |
 
 Archicad 25 and 26 have an older API with fewer typed functions. Names and signatures in
 `archicad::api` differ between Archicad versions, as they do in C++. To build one add-on for several
@@ -92,6 +92,9 @@ set `menu-title` there to use another menu bar entry.
 | Change the model in one undo step | `undoable!("Name", { ... })` |
 | Create elements | `create!(Wall { .. })`, `create!(Slab { .. })` and so on, see [below](#creating-elements) |
 | Ask for several values at once | `dialogs::Dialog` |
+| Change existing elements | `archicad::element` |
+| Manage views, layouts and output | `archicad::documentation` |
+| Organise the model: stories, layers, locking, renovation, libraries, hotlinks, issues, Teamwork | `archicad::organize` |
 
 For anything beyond these, implement `archicad::Addon` yourself (it also has `load` and `unload`)
 and register it with `addon!`.
@@ -120,15 +123,34 @@ create!(Slab {
 ```
 
 `archicad::body::Body` builds a solid from vertices and faces and places it as a Morph
-(`examples/body`).
+(`examples/body`). `archicad::body::Solid` makes boxes, cylinders and spheres, and extrudes,
+revolves or sweeps profiles.
 
 Add-ons cannot add element types of their own to Archicad. To make something that behaves like one,
 build it from native elements and use `composite::group` and `composite::set_tag`
 (`examples/custom_element`), or write a GDL library part and place it as an `Object`.
 
+Curtain walls, stairs and railings can be sized from code: grid column and row sizes, stair height,
+width and tread depth, railing height and level. Archicad chooses a stair's steps from the Stair
+tool's rules.
+
+## Editing elements
+
+`archicad::element` reads and edits existing elements: move, rotate, mirror, elevate, copy, change
+story, move the ends of walls, beams and lines, change wall, slab, object, window and door settings,
+and edit the outlines and holes of slabs, fills, polylines and zones (`examples/element`).
+
+## Documentation output
+
+`archicad::documentation` lists and manages views, creates layouts and places drawings on them,
+publishes publisher sets, saves PLN and PLA files, exports PDF, IFC and images, and prints. Your own
+Publisher formats are declared with `publish-formats` in Cargo.toml and handled by
+`documentation::on_publish`. DWG and DXF come from publishing a set configured for them
+(`examples/documentation`).
+
 ## Dialogs and palettes
 
-`archicad::dialogs` builds windows in code, without resource files.
+`archicad::dialogs` builds windows in code.
 
 ```rust
 let answer = Dialog::new("New wall").number("Height", 3.0).checkbox("Flipped", false).show()?;
@@ -140,7 +162,14 @@ Palette::new("Tools")
 Dialogs have text and number fields, checkboxes, pop-ups, radio groups and single or multiple
 selection lists. `on_change` lets a dialog react to input, for instance to grey out a field.
 Dialogs can also hold tables with column headers and trees, and be split into tabs. Palettes can be
-docked.
+docked. Trees can have checkboxes (`check_tree`), tables can be `sortable()`, and lists, tables and
+trees can show `icons(..)`. `PetPalette` shows Archicad's small icon palette. Icons are SVG files
+declared under `[package.metadata.archicad]` and compiled in by `cargo archicad`:
+
+```toml
+icons = [{ name = "wall", file = "icons/wall.svg", size = 22 }]  # size defaults to 16
+```
+
 A cancelled dialog returns `None`. A palette stays open while you work; wrap model changes made from
 its buttons in `undoable`.
 
@@ -149,7 +178,8 @@ its buttons in `undoable`.
 `archicad::integration` adds your file formats to Archicad's Open, Merge and Save dialogs, decides
 which properties and classifications are shown, and tells you when a tool's settings dialog opens.
 Declare what you use under `[package.metadata.archicad]`: `file-types`, `property-visibility`,
-`classification-visibility` and `settings-dialogs` (`examples/integration`).
+`classification-visibility` and `settings-dialogs`. `settings-page` adds a page of your own fields to
+tool settings dialogs, and `settings_page_values` reads what was entered (`examples/integration`).
 
 ## JSON commands
 
@@ -203,7 +233,7 @@ are queued and delivered after it returns.
 | `examples/menu` | Menu items and the functions they run; layers and properties of the selection |
 | `examples/popup` | A message, a yes/no question, picking an element and choosing what to do with it |
 | `examples/create` | Clicking to place walls and columns; library objects |
-| `examples/element` | Describing, moving, resizing and selecting elements |
+| `examples/element` | Describing, editing, copying and selecting elements |
 | `examples/input` | Asking for points, lines and elements |
 | `examples/project` | Stories and layers |
 | `examples/properties` | Reading and writing element properties |
@@ -215,7 +245,9 @@ are queued and delivered after it returns.
 | `examples/commands` | Offering and calling JSON commands |
 | `examples/preferences` | Keeping settings between sessions |
 | `examples/callbacks` | Add-on objects, listing attributes, shape primitives |
-| `examples/integration` | A file format, hidden properties, settings dialog notifications |
+| `examples/integration` | A file format, hidden properties, a settings page |
+| `examples/documentation` | Views, layouts, publishing and export |
+| `examples/organize` | Locking, display order, renovation status, issues, layer combinations, libraries |
 | `examples/hello` | The generated `archicad::api` |
 
 | module | for |
@@ -226,10 +258,12 @@ are queued and delivered after it returns.
 | `archicad::composite` | grouping and tagging elements |
 | `archicad::dialogs` | modal dialogs and palettes |
 | `archicad::drawing` | the 2D primitives of elements and library parts, story level lines, grid lines, zone reductions |
-| `archicad::element` | reading, moving, resizing and selecting existing elements |
+| `archicad::documentation` | views, layouts, drawings, publishing, export and printing |
+| `archicad::element` | reading, editing, copying and selecting existing elements |
 | `archicad::events` | notifications and custom windows |
 | `archicad::input` | letting the user click points and elements, with previews |
 | `archicad::integration` | file formats, visibility of properties and classifications, settings dialogs |
+| `archicad::organize` | stories, layers, locking, renovation, libraries, hotlinks, issues, Teamwork |
 | `archicad::preferences` | settings kept between sessions |
 | `archicad::project` | stories and layers |
 | `archicad::properties` | built-in and user-defined properties |
@@ -246,7 +280,7 @@ cd examples/create && cargo build-extension-win   # examples/target/archicad/<ve
 - **Callbacks**: event notifications (`archicad::events`), input previews (`archicad::input`) and the
   DevKit functions that report drawing data through a callback (`archicad::drawing`).
 - **Generated** (`archicad::api`): wrappers made from the DevKit headers at build time. On 30.3000:
-  735 functions and 372 structs. `api::element::get`, `api::enums`, and so on.
+  737 functions and 378 structs. `api::element::get`, `api::enums`, and so on.
   The `API_` prefix is dropped from names (`API_Elem_Head` is `api::Elem_Head`), except where
   the rest would not be a name (`API_3D…`, `API_Box`).
   Put code that uses them inside `archicad::native_only! { }`.
@@ -262,14 +296,17 @@ How C++ types appear in `archicad::api`:
 | `std::optional` | a `has_` flag next to the value |
 | arrays allocated by Archicad | a vector; the DevKit memory is freed for you |
 
+Struct fields that hold strings, file paths, lists, sets, tables, fixed arrays and overridable pens
+and materials have ordinary getters and setters.
+
 Only the cases whose encoding, length and ownership are known are wrapped.
 
 **Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct
-fields of those kinds (including file paths); tree checkboxes, icons, column sorting and other dialog
-features beyond those above; creating morphs other than from a `Body`, and associative dimensions
-other than wall thickness and library objects; pet palettes (they need icon resources); custom
-settings pages; and the handlers for publishing and data conversion. `coverage.txt` in the build output lists every function the generator skipped (137 on
-30.3000) and why, including ones that the hand-written modules above wrap. To add one, write it in
+fields of those kinds; mesh, roof and shell outline editing; associative dimensions other than wall
+thickness and library objects; stair turns and landings, railing posts and rails, and curtain wall
+panel types; Info Box and attribute settings panels; and data conversion handlers. `coverage.txt` in
+the build output lists every function the generator skipped (135 on 30.3000) and why, including ones
+that the hand-written modules above wrap. To add one, write it in
 C++ under `archicad/cpp` and declare it in the matching bridge.
 
 **About safety:** the wrappers never expose raw pointers, but the generator infers from C++

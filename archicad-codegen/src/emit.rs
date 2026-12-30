@@ -228,6 +228,9 @@ fn param_types(ty: &Ty, out: bool) -> (String, String) {
             ),
             _ => unreachable!("only structs and numbers are parsed"),
         },
+        Ty::Filled { record, .. } => {
+            return param_types(&Ty::RecordArray(record.clone()), true);
+        }
         Ty::Container(..) => unreachable!("spread over several parameters"),
         Ty::Null | Ty::Count => unreachable!("has no parameter in the wrapper"),
         Ty::OptionalScalar(_) => unreachable!("spread over two parameters"),
@@ -257,14 +260,16 @@ fn columns(shape: &Shape, name: &str) -> Vec<(String, Ty)> {
             let sizes = (format!("{name}_sizes"), Ty::Scalar(size));
             std::iter::once(sizes).chain(columns(e, name)).collect()
         }
-        Shape::Table(..) | Shape::Optional(_) => unreachable!("never parsed as an element"),
+        Shape::Set(_) | Shape::Table(..) | Shape::Optional(_) => {
+            unreachable!("never parsed as an element")
+        }
     }
 }
 
 /// The parameters of a whole container, one vector each.
 fn rows(shape: &Shape, name: &str) -> Vec<(String, Ty)> {
     match shape {
-        Shape::Array(e) => columns(e, name),
+        Shape::Array(e) | Shape::Set(e) => columns(e, name),
         Shape::Table(k, v) => [
             columns(k, &format!("{name}_keys")),
             columns(v, &format!("{name}_values")),
@@ -334,7 +339,9 @@ fn push_element(
             push_element(e, &item, columns, depth + 1, code);
             code.push_str("        }\n");
         }
-        Shape::Table(..) | Shape::Optional(_) => unreachable!("never parsed as an element"),
+        Shape::Set(_) | Shape::Table(..) | Shape::Optional(_) => {
+            unreachable!("never parsed as an element")
+        }
     }
 }
 
@@ -422,7 +429,9 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                 let mut columns = vectors.into_iter();
                 let mut body = String::new();
                 match &**shape {
-                    Shape::Array(e) => push_element(e, "v", &mut columns, 0, &mut body),
+                    Shape::Array(e) | Shape::Set(e) => {
+                        push_element(e, "v", &mut columns, 0, &mut body)
+                    }
                     Shape::Table(k, v) => {
                         push_element(k, "arc::deref(v.key)", &mut columns, 0, &mut body);
                         push_element(v, "arc::deref(v.value)", &mut columns, 0, &mut body);
@@ -435,6 +444,12 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                     Shape::Array(e) => writeln!(
                         before,
                         "    for (const auto &v : a{i}_0) t{i}.Push({});",
+                        read_element(e, "v")
+                    )
+                    .unwrap(),
+                    Shape::Set(e) => writeln!(
+                        before,
+                        "    for (const auto &v : a{i}_0) t{i}.Add({});",
                         read_element(e, "v")
                     )
                     .unwrap(),
@@ -539,6 +554,24 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                 .unwrap();
                 local(format!("{} {stars}{t} = nullptr;", p.spelling))
             }
+            Ty::Filled {
+                record,
+                size,
+                count,
+            } => {
+                let filled = f
+                    .params
+                    .iter()
+                    .position(|p| p.name == *count)
+                    .expect("the count is a parameter");
+                writeln!(before, "    std::vector<::{record}> {t}({size});").unwrap();
+                writeln!(
+                    after,
+                    "    a{i}.clear();\n    for (std::size_t k = 0; k < {t}.size() && static_cast<std::int64_t>(k) < static_cast<std::int64_t>(t{filled}); ++k) a{i}.push_back({t}[k]);"
+                )
+                .unwrap();
+                format!("{t}.data()")
+            }
             Ty::Location => {
                 if p.out {
                     writeln!(after, "    a{i} = arc::path({t});").unwrap();
@@ -579,6 +612,10 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
             }
         };
         call.push(argument);
+    }
+    // Zeroed, so that the destructor, or a second call, finds nothing left to free.
+    if f.name == "ACAPI_DisposeElemMemoHdls" {
+        after.push_str("    if (err == NoError) std::memset(&a0, 0, sizeof a0);\n");
     }
     let call = format!("::{}({})", f.name, call.join(", "));
     let (rust_ret, cpp_ret, body) = match &f.ret {
@@ -693,7 +730,14 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
         writeln!(methods, "    pub fn push(&self, list: Pin<&mut cxx::CxxVector<Self>>) {{ ffi::{push}(list, self) }}").unwrap();
     }
 
-    for field in &r.fields {
+    // Kinds of fields added later come last, so that they never take an earlier method's name.
+    let (first, later): (Vec<&Field>, Vec<&Field>) = r.fields.iter().partition(|f| {
+        matches!(
+            f.ty,
+            FieldTy::Value(_) | FieldTy::CString | FieldTy::UString
+        ) && !matches!(f.ty, FieldTy::Value(Ty::Location))
+    });
+    for field in first.into_iter().chain(later) {
         let f = &field.name;
         let method = ident(f);
         if used.contains(&method) || used.contains(&format!("set_{method}")) {
@@ -737,6 +781,14 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
             continue;
         }
 
+        if !matches!(
+            field.ty,
+            FieldTy::Value(_) | FieldTy::CString | FieldTy::UString
+        ) {
+            wrap_field(e, &mut methods, &mut used, n, &rn, field);
+            continue;
+        }
+
         // (returned by Rust, taken by Rust), (returned by C++, taken by C++), getter, setter
         let (rust, cpp, getter, setter) = match &field.ty {
             FieldTy::Value(Ty::Scalar(s)) => (
@@ -770,6 +822,12 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
                     "    v.{f}.Clear();\n    for (const ArcGuid &g : x) v.{f}.Push(arc::toApi(g));\n"
                 ),
             ),
+            FieldTy::Value(Ty::Location) => (
+                ("String".into(), "&str".into()),
+                ("rust::String".into(), "rust::Str".into()),
+                format!("    return arc::path(v.{f});\n"),
+                format!("    v.{f} = arc::location(x);\n"),
+            ),
             FieldTy::CString => (
                 ("String".into(), "&str".into()),
                 ("rust::String".into(), "rust::Str".into()),
@@ -787,8 +845,8 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
             FieldTy::Value(
                 Ty::Record(_)
                 | Ty::RecordArray(_)
-                | Ty::Location
                 | Ty::LocationArray
+                | Ty::Filled { .. }
                 | Ty::CStr
                 | Ty::CharBuffer(_)
                 | Ty::Container(..)
@@ -799,6 +857,12 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
             ) => {
                 unreachable!("handled above or never parsed")
             }
+            FieldTy::GsGuid
+            | FieldTy::Fixed(..)
+            | FieldTy::Pointer(_)
+            | FieldTy::Container(_)
+            | FieldTy::Optional(_)
+            | FieldTy::Overridden(_) => unreachable!("handled by wrap_field"),
         };
         e.function(
             &get,
@@ -834,6 +898,627 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
     }
 }
 
+/// The accessors of one field, both sides.
+struct Accessors<'a> {
+    e: &'a mut Emitter,
+    methods: &'a mut String,
+    record: &'a str,
+    rust_record: &'a str,
+    field: &'a Field,
+}
+
+impl Accessors<'_> {
+    /// One C++ function taking the struct as `s`, plus `params` as (name, Rust type, C++ type).
+    #[allow(clippy::too_many_arguments)]
+    fn function(
+        &mut self,
+        verb: &str,
+        mutable: bool,
+        params: &[(String, String, String)],
+        rust_ret: &str,
+        cpp_ret: &str,
+        body: &str,
+    ) -> String {
+        let (n, rn, f) = (self.record, self.rust_record, &self.field.name);
+        let name = ident(&format!("arc_{verb}_{n}_{f}"));
+        let mut rust = vec![if mutable {
+            format!("s: Pin<&mut {rn}>")
+        } else {
+            format!("s: &{rn}")
+        }];
+        let mut cpp = vec![if mutable {
+            format!("::{n} &s")
+        } else {
+            format!("const ::{n} &s")
+        }];
+        for (param, rust_ty, cpp_ty) in params {
+            rust.push(format!("{param}: {rust_ty}"));
+            cpp.push(format!("{cpp_ty} {param}"));
+        }
+        self.e.function(
+            &name,
+            &rust.join(", "),
+            rust_ret,
+            &cpp.join(", "),
+            cpp_ret,
+            body,
+        );
+        name
+    }
+
+    /// A public method, documented like the field.
+    fn method(&mut self, signature: String, body: String) {
+        let doc = self.e.doc("    ", &self.field.doc);
+        self.methods.push_str(&doc);
+        writeln!(self.methods, "    pub fn {signature} {{ {body} }}").unwrap();
+    }
+}
+
+/// The public spelling of one value.
+fn public_type(ty: &Ty) -> String {
+    match ty {
+        Ty::Scalar(s) => s.rust(),
+        Ty::Guid => "crate::Guid".into(),
+        Ty::Record(r) => format!("ffi::{}", rust_name(r)),
+        _ => "String".into(),
+    }
+}
+
+/// The public spelling of a vector of them.
+fn public_vector(ty: &Ty) -> String {
+    match ty {
+        Ty::Record(_) => format!("cxx::CxxVector<{}>", public_type(ty)),
+        _ => format!("Vec<{}>", public_type(ty)),
+    }
+}
+
+/// C++ assigning the input columns `x0`, `x1` to the empty or cleared container `into`.
+fn fill(shape: &Shape, into: &str) -> String {
+    match shape {
+        Shape::Array(e) => format!(
+            "    for (const auto &v : x0) {into}.Push({});\n",
+            read_element(e, "v")
+        ),
+        Shape::Set(e) => format!(
+            "    for (const auto &v : x0) {into}.Add({});\n",
+            read_element(e, "v")
+        ),
+        Shape::Table(k, v) => format!(
+            "    for (std::size_t n = 0; n < x0.size(); ++n) {into}.Add({}, {});\n",
+            read_element(k, "x0[n]"),
+            read_element(v, "x1[n]")
+        ),
+        _ => unreachable!("only flat containers are inputs"),
+    }
+}
+
+/// Getter and, for flat ones, setter of a container, which may be a `GS::Optional`.
+fn wrap_container(a: &mut Accessors, method: &str, shape: &Shape, optional: bool) {
+    let f = a.field.name.clone();
+    let source = if optional {
+        format!("s.{f}.Get()")
+    } else {
+        format!("s.{f}")
+    };
+    let columns = rows(shape, method);
+    let flat = match shape {
+        Shape::Array(e) | Shape::Set(e) => e.is_value(),
+        Shape::Table(k, v) => k.is_value() && v.is_value(),
+        _ => false,
+    };
+    // C++ appending every element of the container to the vectors named `into`.
+    let copy = |into: Vec<String>| {
+        let mut into = into.into_iter();
+        let mut body = String::new();
+        match shape {
+            Shape::Array(e) | Shape::Set(e) => push_element(e, "v", &mut into, 0, &mut body),
+            Shape::Table(k, v) => {
+                push_element(k, "arc::deref(v.key)", &mut into, 0, &mut body);
+                push_element(v, "arc::deref(v.value)", &mut into, 0, &mut body);
+            }
+            _ => unreachable!("not passed as vectors"),
+        }
+        let copy = format!("    for (const auto &v : {source}) {{\n{body}    }}\n");
+        if optional {
+            format!("    if (s.{f}.HasValue()) {{\n{copy}    }}\n")
+        } else {
+            copy
+        }
+    };
+    let has = optional.then(|| {
+        a.function(
+            "has",
+            false,
+            &[],
+            "bool",
+            "bool",
+            &format!("    return s.{f}.HasValue();\n"),
+        )
+    });
+
+    if let [(_, ty)] = columns.as_slice() {
+        let (_, column) = column_types(ty, true);
+        let column = column.trim_end_matches(" &").to_owned();
+        let public = public_vector(ty);
+        let (get, public) = if let Ty::Record(r) = ty {
+            let get = a.function(
+                "get",
+                false,
+                &[],
+                &format!("UniquePtr<CxxVector<{}>>", rust_name(r)),
+                &format!("std::unique_ptr<{column}>"),
+                &format!(
+                    "    auto out = std::make_unique<{column}>();\n{}    return out;\n",
+                    copy(vec!["(*out)".into()])
+                ),
+            );
+            (get, format!("cxx::UniquePtr<{public}>"))
+        } else {
+            let rust = match ty {
+                Ty::Guid => "Vec<ArcGuid>".into(),
+                _ => public.clone(),
+            };
+            let get = a.function(
+                "get",
+                false,
+                &[],
+                &rust,
+                &column,
+                &format!(
+                    "    {column} out;\n{}    return out;\n",
+                    copy(vec!["out".into()])
+                ),
+            );
+            (get, public)
+        };
+        match &has {
+            Some(has) => a.method(
+                format!("{method}(&self) -> Option<{public}>"),
+                format!("ffi::{has}(self).then(|| ffi::{get}(self))"),
+            ),
+            None => a.method(
+                format!("{method}(&self) -> {public}"),
+                format!("ffi::{get}(self)"),
+            ),
+        }
+    } else {
+        let mut params = Vec::new();
+        let mut signature = Vec::new();
+        let mut names = Vec::new();
+        let mut clear = String::new();
+        for (j, (column, ty)) in columns.iter().enumerate() {
+            let (rust, cpp) = column_types(ty, true);
+            let column = ident(column);
+            let public = match ty {
+                Ty::Record(_) => format!("Pin<&mut {}>", public_vector(ty)),
+                _ => format!("&mut {}", public_vector(ty)),
+            };
+            signature.push(format!("{column}: {public}"));
+            params.push((format!("x{j}"), rust, cpp));
+            names.push(column);
+            writeln!(clear, "    x{j}.clear();").unwrap();
+        }
+        let into = (0..columns.len()).map(|j| format!("x{j}")).collect();
+        let get = a.function(
+            "get",
+            false,
+            &params,
+            "",
+            "void",
+            &format!("{clear}{}", copy(into)),
+        );
+        let call = format!("ffi::{get}(self, {})", names.join(", "));
+        let mut signature = format!("{method}(&self, {})", signature.join(", "));
+        match &has {
+            Some(has) => {
+                signature.push_str(" -> bool");
+                a.method(signature, format!("{call}; ffi::{has}(self)"));
+            }
+            None => a.method(signature, call),
+        }
+    }
+
+    if optional {
+        let clear = a.function(
+            "clear",
+            true,
+            &[],
+            "",
+            "void",
+            &format!("    s.{f} = GS::NoValue;\n"),
+        );
+        a.method(
+            format!("clear_{method}(self: Pin<&mut Self>)"),
+            format!("ffi::{clear}(self)"),
+        );
+    }
+    if !flat {
+        return;
+    }
+    let mut params = Vec::new();
+    let mut signature = Vec::new();
+    let mut names = Vec::new();
+    for (j, (column, ty)) in columns.iter().enumerate() {
+        let (rust, cpp) = column_types(ty, false);
+        let column = ident(column);
+        signature.push(format!("{column}: &{}", public_vector(ty)));
+        params.push((format!("x{j}"), rust, cpp));
+        names.push(column);
+    }
+    // Built aside for an optional, which has no container to fill yet.
+    let mut body = if matches!(shape, Shape::Table(..)) {
+        "    arc::sameSize(x0.size(), x1.size());\n".to_owned()
+    } else {
+        String::new()
+    };
+    if optional {
+        write!(
+            body,
+            "    std::decay_t<decltype(s.{f}.Get())> out;\n{}    s.{f} = out;\n",
+            fill(shape, "out")
+        )
+        .unwrap();
+    } else {
+        write!(
+            body,
+            "    s.{f}.Clear();\n{}",
+            fill(shape, &format!("s.{f}"))
+        )
+        .unwrap();
+    }
+    // Keys and values can differ in length, which is an error.
+    let (rust_ret, ret) = if columns.len() > 1 {
+        ("Result<()>", " -> Result<(), cxx::Exception>")
+    } else {
+        ("", "")
+    };
+    let set = a.function("set", true, &params, rust_ret, "void", &body);
+    a.method(
+        format!(
+            "set_{method}(self: Pin<&mut Self>, {}){ret}",
+            signature.join(", ")
+        ),
+        format!("ffi::{set}(self, {})", names.join(", ")),
+    );
+}
+
+/// A single value that may be absent: `GS::Optional` or `APIOptional`. `has`, `get`, `set` and
+/// `clear` are the C++ expressions and statements.
+struct Maybe {
+    has: String,
+    get: String,
+    set: String,
+    clear: String,
+}
+
+fn wrap_maybe(a: &mut Accessors, method: &str, suffix: &str, ty: &Ty, c: Maybe, by_value: bool) {
+    let verb = |v: &str| format!("{v}{suffix}");
+    let has = a.function(
+        &verb("has"),
+        false,
+        &[],
+        "bool",
+        "bool",
+        &format!("    return {};\n", c.has),
+    );
+    let (rust, cpp) = match ty {
+        Ty::Scalar(s) => (s.rust(), s.cpp()),
+        Ty::Guid => ("ArcGuid".into(), "ArcGuid".into()),
+        Ty::Record(r) if by_value => (
+            format!("UniquePtr<{}>", rust_name(r)),
+            format!("std::unique_ptr<::{r}>"),
+        ),
+        Ty::Record(r) => (format!("&{}", rust_name(r)), format!("const ::{r} &")),
+        _ => ("String".into(), "rust::String".into()),
+    };
+    let get = a.function(
+        &verb("get"),
+        false,
+        &[],
+        &rust,
+        &cpp,
+        &format!("    return {};\n", c.get),
+    );
+    let public = match ty {
+        Ty::Record(_) if by_value => format!("cxx::UniquePtr<{}>", public_type(ty)),
+        Ty::Record(_) => format!("&{}", public_type(ty)),
+        _ => public_type(ty),
+    };
+    a.method(
+        format!("{method}{suffix}(&self) -> Option<{public}>"),
+        format!("ffi::{has}(self).then(|| ffi::{get}(self))"),
+    );
+
+    let (rust, cpp) = match ty {
+        Ty::Scalar(s) => (s.rust(), s.cpp()),
+        Ty::Guid => ("&ArcGuid".into(), "const ArcGuid &".into()),
+        Ty::Record(r) => (format!("&{}", rust_name(r)), format!("const ::{r} &")),
+        _ => ("&str".into(), "rust::Str".into()),
+    };
+    let set = a.function(
+        &verb("set"),
+        true,
+        &[("x".into(), rust, cpp)],
+        "",
+        "void",
+        &format!("    {}\n", c.set),
+    );
+    let clear = (!c.clear.is_empty()).then(|| {
+        a.function(
+            "clear",
+            true,
+            &[],
+            "",
+            "void",
+            &format!("    {}\n", c.clear),
+        )
+    });
+    let public = match ty {
+        Ty::Record(_) => format!("&{}", public_type(ty)),
+        Ty::Guid => "&crate::Guid".into(),
+        Ty::Scalar(_) => public_type(ty),
+        _ => "&str".into(),
+    };
+    match &clear {
+        // One setter for both: `None` clears.
+        Some(clear) if suffix.is_empty() && !matches!(ty, Ty::Record(_)) => a.method(
+            format!("set_{method}(self: Pin<&mut Self>, value: Option<{public}>)"),
+            format!(
+                "match value {{ Some(value) => ffi::{set}(self, value), None => ffi::{clear}(self) }}"
+            ),
+        ),
+        _ => {
+            a.method(
+                format!("set_{method}{suffix}(self: Pin<&mut Self>, value: {public})"),
+                format!("ffi::{set}(self, value)"),
+            );
+            if let Some(clear) = &clear {
+                a.method(
+                    format!("clear_{method}(self: Pin<&mut Self>)"),
+                    format!("ffi::{clear}(self)"),
+                );
+            }
+        }
+    }
+}
+
+/// Accessors of the kinds of field that are not a plain value.
+fn wrap_field(
+    e: &mut Emitter,
+    methods: &mut String,
+    used: &mut HashSet<String>,
+    record: &str,
+    rust_record: &str,
+    field: &Field,
+) {
+    let f = &field.name;
+    let method = ident(f);
+    for prefix in ["set_", "clear_"] {
+        used.insert(format!("{prefix}{method}"));
+    }
+    used.insert(method.clone());
+    let a = &mut Accessors {
+        e,
+        methods,
+        record,
+        rust_record,
+        field,
+    };
+    match &field.ty {
+        FieldTy::GsGuid => {
+            let get = a.function(
+                "get",
+                false,
+                &[],
+                "ArcGuid",
+                "ArcGuid",
+                &format!("    return arc::fromApi(GSGuid2APIGuid(s.{f}));\n"),
+            );
+            a.method(
+                format!("{method}(&self) -> crate::Guid"),
+                format!("ffi::{get}(self)"),
+            );
+            let set = a.function(
+                "set",
+                true,
+                &[("x".into(), "&ArcGuid".into(), "const ArcGuid &".into())],
+                "",
+                "void",
+                &format!("    s.{f} = APIGuid2GSGuid(arc::toApi(x));\n"),
+            );
+            a.method(
+                format!("set_{method}(self: Pin<&mut Self>, value: &crate::Guid)"),
+                format!("ffi::{set}(self, value)"),
+            );
+        }
+        FieldTy::Pointer(ty) => {
+            let location = *ty == Ty::Location;
+            let read = if location { "path" } else { "str" };
+            let get = a.function(
+                "get",
+                false,
+                &[],
+                "String",
+                "rust::String",
+                &format!("    return s.{f} == nullptr ? rust::String() : arc::{read}(*s.{f});\n"),
+            );
+            a.method(
+                format!("{method}(&self) -> String"),
+                format!("ffi::{get}(self)"),
+            );
+            let value = if location {
+                "x.empty() ? nullptr : new IO::Location(arc::location(x))"
+            } else {
+                "new GS::UniString(arc::uni(x))"
+            };
+            let set = a.function(
+                "set",
+                true,
+                &[("x".into(), "&str".into(), "rust::Str".into())],
+                "",
+                "void",
+                &format!("    s.{f} = {value};\n"),
+            );
+            a.methods.push_str(
+                "    /// Points the field at a new copy of `value`. The wrapper never frees it, since who\n    /// owns this pointer depends on the call, so avoid setting it in long loops.\n",
+            );
+            writeln!(a.methods, "    pub fn set_{method}(self: Pin<&mut Self>, value: &str) {{ ffi::{set}(self, value) }}").unwrap();
+        }
+        FieldTy::Fixed(ty @ Ty::Record(r), size) => {
+            let sub = rust_name(r);
+            let index = [("i".to_owned(), "usize".to_owned(), "std::size_t".to_owned())];
+            let public = public_type(ty);
+            let body = format!("    return s.{f}[i];\n");
+            let get = a.function(
+                "at",
+                false,
+                &index,
+                &format!("&{sub}"),
+                &format!("const ::{r} &"),
+                &body,
+            );
+            a.method(
+                format!("{method}(&self, index: usize) -> Option<&{public}>"),
+                format!("(index < {size}).then(|| ffi::{get}(self, index))"),
+            );
+            let get = a.function(
+                "at_mut",
+                true,
+                &index,
+                &format!("Pin<&mut {sub}>"),
+                &format!("::{r} &"),
+                &body,
+            );
+            let name = unique(format!("{}_mut", method.trim_end_matches('_')), used);
+            a.method(
+                format!("{name}(self: Pin<&mut Self>, index: usize) -> Option<Pin<&mut {public}>>"),
+                format!("(index < {size}).then(|| ffi::{get}(self, index))"),
+            );
+        }
+        FieldTy::Fixed(ty, size) => {
+            let (rust, cpp, element, read) = match ty {
+                Ty::Scalar(s) => (
+                    s.rust(),
+                    s.cpp(),
+                    format!("static_cast<std::decay_t<decltype(s.{f}[0])>>(x[i])"),
+                    format!("static_cast<{}>(s.{f}[i])", s.cpp()),
+                ),
+                _ => (
+                    "ArcGuid".into(),
+                    "ArcGuid".into(),
+                    "arc::toApi(x[i])".into(),
+                    format!("arc::fromApi(s.{f}[i])"),
+                ),
+            };
+            let public = public_type(ty);
+            let get = a.function(
+                "get",
+                false,
+                &[],
+                &format!("Vec<{rust}>"),
+                &format!("rust::Vec<{cpp}>"),
+                &format!(
+                    "    rust::Vec<{cpp}> out;\n    for (std::size_t i = 0; i < {size}; ++i) out.push_back({read});\n    return out;\n"
+                ),
+            );
+            a.method(
+                format!("{method}(&self) -> [{public}; {size}]"),
+                format!("ffi::{get}(self).try_into().unwrap_or_else(|_| unreachable!())"),
+            );
+            let set = a.function(
+                "set",
+                true,
+                &[(
+                    "x".into(),
+                    format!("&[{rust}]"),
+                    format!("rust::Slice<const {cpp}>"),
+                )],
+                "",
+                "void",
+                &format!("    for (std::size_t i = 0; i < {size}; ++i) s.{f}[i] = {element};\n"),
+            );
+            a.method(
+                format!("set_{method}(self: Pin<&mut Self>, value: &[{public}; {size}])"),
+                format!("ffi::{set}(self, value)"),
+            );
+        }
+        FieldTy::Container(shape) => wrap_container(a, &method, shape, false),
+        FieldTy::Optional(shape) if !shape.is_value() => wrap_container(a, &method, shape, true),
+        FieldTy::Optional(shape) => {
+            let ty = match shape {
+                Shape::Value(ty) => ty.clone(),
+                _ => Ty::Guid,
+            };
+            let value = format!("s.{f}.Get()");
+            let (get, set) = match (shape, &ty) {
+                (Shape::GsGuid, _) => (
+                    format!("arc::fromApi(GSGuid2APIGuid({value}))"),
+                    "APIGuid2GSGuid(arc::toApi(x))".into(),
+                ),
+                (_, Ty::Scalar(s)) => (
+                    format!("static_cast<{}>({value})", s.cpp()),
+                    format!("static_cast<std::decay_t<decltype({value})>>(x)"),
+                ),
+                (_, Ty::Guid) => (format!("arc::fromApi({value})"), "arc::toApi(x)".into()),
+                (_, Ty::UniString) => (format!("arc::str({value})"), "arc::uni(x)".into()),
+                _ => (value, "x".into()),
+            };
+            let code = Maybe {
+                has: format!("s.{f}.HasValue()"),
+                get,
+                set: format!("s.{f} = {set};"),
+                clear: format!("s.{f} = GS::NoValue;"),
+            };
+            wrap_maybe(a, &method, "", &ty, code, false);
+        }
+        FieldTy::Overridden(alternatives) => {
+            let variant = alternatives.len() > 1;
+            for (k, ty) in alternatives.iter().enumerate() {
+                let (suffix, cpp) = match ty {
+                    Ty::Scalar(s) => ("_pen", s.cpp()),
+                    Ty::Record(r) if r == "API_RGBColor" => ("_rgb", format!("::{r}")),
+                    Ty::Record(r) => ("_index", format!("::{r}")),
+                    _ => unreachable!("only numbers and structs are overridden"),
+                };
+                let suffix = if variant { suffix } else { "" };
+                let value = format!("s.{f}.value");
+                let input = match ty {
+                    Ty::Scalar(_) if variant => format!("static_cast<{cpp}>(x)"),
+                    Ty::Scalar(_) => format!("static_cast<std::decay_t<decltype({value})>>(x)"),
+                    _ => "x".into(),
+                };
+                let get = match ty {
+                    Ty::Scalar(_) if !variant => format!("static_cast<{cpp}>({value})"),
+                    Ty::Record(_) if variant => {
+                        format!("std::make_unique<{cpp}>({value}.Get<{cpp}>())")
+                    }
+                    _ if variant => format!("{value}.Get<{cpp}>()"),
+                    _ => value.clone(),
+                };
+                let code = Maybe {
+                    has: if variant {
+                        format!("s.{f}.hasValue && {value}.IsType<{cpp}>()")
+                    } else {
+                        format!("s.{f}.hasValue")
+                    },
+                    get,
+                    set: format!("{value} = {input}; s.{f}.hasValue = true;"),
+                    // Once for the field, not for each alternative.
+                    clear: if k == 0 {
+                        format!("s.{f}.hasValue = false;")
+                    } else {
+                        String::new()
+                    },
+                };
+                wrap_maybe(a, &method, suffix, ty, code, variant);
+            }
+        }
+        FieldTy::Value(_) | FieldTy::CString | FieldTy::UString => {
+            unreachable!("handled by wrap_record")
+        }
+    }
+}
+
 pub fn emit(model: &Model) -> Output {
     let mut e = Emitter::default();
 
@@ -856,8 +1541,24 @@ pub fn emit(model: &Model) -> Output {
                     })
                     .collect()
             }
+            Ty::Filled { record, .. } => vec![record.clone()],
             _ => vec![],
         })
+        .chain(
+            model
+                .records
+                .iter()
+                .flat_map(|r| &r.fields)
+                .flat_map(|f| match &f.ty {
+                    FieldTy::Container(shape) => rows(shape, "v"),
+                    FieldTy::Optional(shape) if !shape.is_value() => rows(shape, "v"),
+                    _ => vec![],
+                })
+                .filter_map(|(_, ty)| match ty {
+                    Ty::Record(r) => Some(r),
+                    _ => None,
+                }),
+        )
         .collect();
     // Every public path is settled first, so that documentation can link forwards too.
     let mut modules: BTreeMap<String, (HashSet<String>, String)> = BTreeMap::new();
@@ -951,6 +1652,7 @@ const PRELUDE: &str = r#"#include "cpp/common.h"
 #include "Location.hpp"
 #include <new>
 #include <optional>
+#include <type_traits>
 
 // Memos own handles; release them together with the Rust value.
 template <> struct std::default_delete<API_ElementMemo> {

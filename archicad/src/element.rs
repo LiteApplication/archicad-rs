@@ -1,8 +1,15 @@
 //! Reading and changing elements that already exist. Lengths are in metres and angles
 //! in radians.
 //!
-//! [`move_by`] and [`Resize::apply`] change the model: call them inside
+//! Everything except [`info`], [`outline()`] and [`select`] changes the model: call it inside
 //! [`crate::undoable()`].
+//!
+//! | | |
+//! |---|---|
+//! | Move, turn, mirror, raise | [`move_by`], [`rotate`], [`mirror`], [`elevate`], [`set_story`] |
+//! | Copy | [`duplicate`], [`rotate_copy`], [`mirror_copy`] |
+//! | Reshape | [`Resize`], [`set_ends`], [`set_outline`] |
+//! | Settings | [`WallChange`], [`SlabChange`], [`ObjectChange`], [`OpeningChange`] |
 //!
 //! ```no_run
 //! use archicad::element::{self, Geometry};
@@ -24,9 +31,15 @@
 //! ```
 #[cfg(archicad_native)]
 mod bridge;
+mod change;
+mod outline;
+mod transform;
 
 #[cfg(archicad_native)]
 use bridge::ffi;
+pub use change::{ObjectChange, OpeningChange, SlabChange, WallChange, set_ends};
+pub use outline::{Outline, outline, set_outline};
+pub use transform::{duplicate, elevate, mirror, mirror_copy, rotate, rotate_copy, set_story};
 
 use crate::{Error, Guid, Result};
 

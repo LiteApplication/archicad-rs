@@ -1,0 +1,25 @@
+[package]
+name = "example-documentation"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Documentation Example"
+description = "Views, layouts, publishing, exporting and printing"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 31
+menu = [
+    { id = "list", label = "List views and layouts" },
+    { id = "sheet", label = "Put a floor plan view on a new layout" },
+    { id = "export", label = "Export PDF, picture and IFC" },
+    { id = "publish", label = "Publish the first set" },
+    { id = "print", label = "Print the current window" },
+]
+publish-formats = [{ id = "count", label = "Element count", extension = "txt" }]

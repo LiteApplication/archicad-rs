@@ -50,11 +50,14 @@ ArcGuid arc_create_ruled_shell(rust::Slice<const double> points1, rust::Slice<co
                                rust::Slice<const std::int32_t> ends2, rust::Slice<const double> arcs2, double x1,
                                double y1, double x2, double y2, double level, double thickness, double story);
 ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                                rust::Slice<const double> arcs, double height, double story);
+                                rust::Slice<const double> arcs, double height, double level,
+                                rust::Slice<const double> columns, rust::Slice<const double> rows, double flipped,
+                                double story);
 ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                         rust::Slice<const double> arcs, double story);
+                         rust::Slice<const double> arcs, double height, double width, std::int32_t steps,
+                         double riserHeight, double treadDepth, double level, double story);
 ArcGuid arc_create_railing(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                           rust::Slice<const double> arcs, double story);
+                           rust::Slice<const double> arcs, double height, double level, double story);
 ArcGuid arc_create_wall_dimension(const ArcGuid &wall, double x, double y, double story);
 ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::Slice<const double> nearby, double x,
                                     double y, double dx, double dy, double story);

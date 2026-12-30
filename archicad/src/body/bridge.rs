@@ -22,6 +22,7 @@ pub(super) mod ffi {
             y: f64,
             z: f64,
             story: f64,
+            edges: i32,
         ) -> Result<ArcGuid>;
     }
 }

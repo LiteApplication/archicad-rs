@@ -1,9 +1,10 @@
-use super::{ArcHandler, Control, Field, arc_dialogs_click};
+use super::{ArcHandler, Control, Field, arc_dialogs_click, arc_dialogs_pet, arc_dialogs_sort};
 
 #[cxx::bridge]
 pub(super) mod ffi {
     /// One line of a dialog. `kind`: 0 note, 1 text, 2 number, 3 checkbox, 4 pop-up,
-    /// 5 radio group, 6 list, 7 multiple selection list, 8 start of a tab, 9 tree.
+    /// 5 radio group, 6 list, 7 multiple selection list, 8 start of a tab, 9 tree,
+    /// 10 tree with checkboxes.
     #[derive(Default)]
     struct ArcField {
         kind: u8,
@@ -13,8 +14,12 @@ pub(super) mod ffi {
         checked: bool,
         /// Pop-up and radio group.
         selected: u32,
-        /// Lists and trees.
+        /// Lists and trees; the checked items of a tree with checkboxes.
         selection: Vec<u32>,
+        /// Tables that can be sorted by clicking a header.
+        sortable: bool,
+        /// Icon resource id of each row or item, 0 for none; empty if there are none.
+        icons: Vec<i16>,
         /// For a table, its cells row by row.
         options: Vec<String>,
         /// Column titles of a table; empty for a plain list.
@@ -28,6 +33,14 @@ pub(super) mod ffi {
 
     extern "Rust" {
         fn arc_dialogs_click(id: i32, button: usize);
+        fn arc_dialogs_pet(item: usize);
+        /// Row indices in the order to show them.
+        fn arc_dialogs_sort(
+            cells: &[String],
+            columns: usize,
+            column: usize,
+            descending: bool,
+        ) -> Vec<u32>;
 
         type ArcHandler;
         /// Field `index` was changed, or the dialog opens if it is negative. False to close.
@@ -56,6 +69,9 @@ pub(super) mod ffi {
         fn arc_dialogs_dock(title: &str, docked: bool) -> Result<()>;
         fn arc_dialogs_is_docked(title: &str) -> Result<bool>;
         fn arc_dialogs_close_all() -> Result<()>;
+        /// The resource id of an icon declared in Cargo.toml.
+        fn arc_dialogs_icon(name: &str) -> Result<i16>;
+        fn arc_dialogs_pet_palette(icons: &[i16], columns: usize) -> Result<()>;
     }
 }
 
@@ -73,6 +89,8 @@ pub(super) fn encode(field: &Field) -> ffi::ArcField {
             out.columns.clone_from(&input.columns);
             out.depths = input.depths.iter().map(|&depth| depth as u32).collect();
             out.enabled = input.enabled;
+            out.sortable = input.sortable;
+            out.icons.clone_from(&input.icon_ids);
             match &input.control {
                 Control::Text(text) => {
                     out.kind = 1;
@@ -106,6 +124,10 @@ pub(super) fn encode(field: &Field) -> ffi::ArcField {
                     out.kind = 9;
                     out.selection = rows.iter().map(|&row| row as u32).collect();
                 }
+                Control::CheckTree(rows) => {
+                    out.kind = 10;
+                    out.selection = rows.iter().map(|&row| row as u32).collect();
+                }
             }
         }
     }
@@ -127,7 +149,10 @@ pub(super) fn decode(fields: &mut [Field], from: &[ffi::ArcField]) -> bool {
             Control::PopUp(index) | Control::Radio(index) if *index != from.selected as usize => {
                 *index = from.selected as usize;
             }
-            Control::List(old) | Control::MultiList(old) | Control::Tree(old)
+            Control::List(old)
+            | Control::MultiList(old)
+            | Control::Tree(old)
+            | Control::CheckTree(old)
                 if !old.iter().copied().eq(rows()) =>
             {
                 *old = rows().collect();

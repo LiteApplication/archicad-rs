@@ -18,4 +18,6 @@ local-id = 22
 menu = [
     { id = "box", label = "Place a box" },
     { id = "pyramid", label = "Place a pyramid" },
+    { id = "shapes", label = "Place shapes" },
+    { id = "pipe", label = "Sweep a pipe" },
 ]

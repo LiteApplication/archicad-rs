@@ -1,5 +1,6 @@
 // Entry points Archicad calls, plus the few helpers that are not worth generating.
 #include "cpp/shim.h"
+#include "cpp/documentation.h"
 #include "cpp/integration.h"
 #include "archicad/src/native.rs.h"
 
@@ -9,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <string>
 #include <vector>
 
 namespace {
@@ -116,6 +118,124 @@ API_Polygon path(rust::Slice<const double> xy, rust::Slice<const std::int32_t> e
     return polygon;
 }
 
+// Frees a memo array held by pointer.
+template <typename T> void dropArray(T *&array) {
+    if (array != nullptr)
+        BMKillPtr(reinterpret_cast<GSPtr *>(&array));
+}
+
+template <typename T> T *allocateArray(std::size_t count) {
+    T *array = reinterpret_cast<T *>(BMAllocatePtr(static_cast<GSSize>(count * sizeof(T)), ALLOCATE_CLEAR, 0));
+    if (array == nullptr)
+        throw std::runtime_error("out of memory");
+    return array;
+}
+
+// Replaces the columns (or rows) of a curtain wall's grid by ones of the given sizes.
+void gridSizes(API_CWSegmentPatternData &pattern, rust::Slice<const double> sizes) {
+    const UInt32 count = static_cast<UInt32>(sizes.size());
+    dropArray(pattern.pattern);
+    dropArray(pattern.flexibleIDs);
+    pattern.pattern = allocateArray<double>(count);
+    pattern.flexibleIDs = allocateArray<UInt32>(count);
+    for (UInt32 i = 0; i < count; ++i) {
+        pattern.pattern[i] = sizes[i];
+        pattern.flexibleIDs[i] = i;
+    }
+    pattern.logic = APICWSePL_FixedSizes;
+    pattern.nPattern = count;
+    pattern.nFlexibleIDs = count;
+    pattern.nDivisions = 1;
+    pattern.endWithID = count - 1;
+}
+
+// The cells hold the panels and frames of the grid, row by row from the bottom. A grid of
+// another size repeats the tool's cells.
+void curtainWallGrid(API_ElementMemo &memo, rust::Slice<const double> columns, rust::Slice<const double> rows) {
+    if (columns.empty() && rows.empty())
+        return;
+    const UInt32 oldColumns = memo.cWSegPrimaryPattern.nPattern;
+    const UInt32 oldRows = memo.cWSegSecondaryPattern.nPattern;
+    if (memo.cWSegPatternCells == nullptr || oldColumns == 0 || oldRows == 0)
+        throw std::runtime_error("the Curtain Wall tool has no grid pattern to change");
+    if (!columns.empty())
+        gridSizes(memo.cWSegPrimaryPattern, columns);
+    if (!rows.empty())
+        gridSizes(memo.cWSegSecondaryPattern, rows);
+    const UInt32 newColumns = memo.cWSegPrimaryPattern.nPattern;
+    const UInt32 newRows = memo.cWSegSecondaryPattern.nPattern;
+    API_CWSegmentPatternCellData *cells = allocateArray<API_CWSegmentPatternCellData>(newColumns * newRows);
+    for (UInt32 row = 0; row < newRows; ++row)
+        for (UInt32 column = 0; column < newColumns; ++column)
+            cells[row * newColumns + column] =
+                memo.cWSegPatternCells[(row % oldRows) * oldColumns + column % oldColumns];
+    dropArray(memo.cWSegPatternCells);
+    memo.cWSegPatternCells = cells;
+}
+
+// Archicad lays a stair's steps out from its rules, not from the sizes in the element, so a
+// size asked for has to be the only one the rules allow. The rules combining riser and going
+// would win over it.
+void releaseCombinedRules(API_StairRulesData &rules) {
+    rules.ruleMinApplied = rules.ruleMaxApplied = false;
+    rules.riserPlusGoingMinApplied = rules.riserPlusGoingMaxApplied = false;
+    rules.riserGoingRatioMinApplied = rules.riserGoingRatioMaxApplied = false;
+    rules.stairPitchMinApplied = rules.stairPitchMaxApplied = false;
+}
+
+void pinTread(API_StairType &stair, double depth) {
+    stair.treadDepth = depth;
+    stair.treadDepthLocked = true;
+    stair.rules.treadDepthMinValue = stair.rules.treadDepthMaxValue = depth;
+    stair.rules.treadDepthMinApplied = stair.rules.treadDepthMaxApplied = true;
+    releaseCombinedRules(stair.rules);
+}
+
+// Keeps a stair's height, number of risers and riser height in agreement. NaN and 0 steps
+// mean: not asked for. Returns the number of risers the stair should get, 0 for any.
+UInt32 risers(API_StairType &stair, double height, std::int32_t steps, double riserHeight) {
+    const bool hasRiser = !std::isnan(riserHeight);
+    if (std::isnan(height) && steps > 0 && hasRiser)
+        height = steps * riserHeight;
+    if (!std::isnan(height)) {
+        stair.totalHeight = height;
+        stair.totalHeightLocked = true;
+        stair.relativeTopStory = 0; // or the top story would decide the height
+    }
+    if (steps == 0 && !hasRiser)
+        return 0;
+    UInt32 count = static_cast<UInt32>(steps);
+    if (count == 0)
+        count = static_cast<UInt32>((std::max)(1L, std::lround(stair.totalHeight / riserHeight)));
+    stair.stepNum = count;
+    stair.riserHeight = stair.totalHeight / count;
+    // A little room, for the rounding of the division.
+    stair.rules.riserHeightMinValue = stair.riserHeight - 1e-4;
+    stair.rules.riserHeightMaxValue = stair.riserHeight + 1e-4;
+    stair.rules.riserHeightMinApplied = stair.rules.riserHeightMaxApplied = true;
+    releaseCombinedRules(stair.rules);
+    return count;
+}
+
+// The elevation above the project zero of a story (NaN: the active one), which is returned in
+// `target`.
+double storyElevation(double story, short &target, short &active) {
+    API_StoryInfo info = {};
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_ProjectSetting_GetStorySettings(&info));
+#else
+    arc::check(ACAPI_Environment(APIEnv_GetStorySettingsID, &info));
+#endif
+    active = info.actStory;
+    target = std::isnan(story) ? active : static_cast<short>(story);
+    const bool exists = target >= info.firstStory && target <= info.lastStory;
+    const double elevation = exists ? (*info.data)[target - info.firstStory].level : 0;
+    BMKillHandle(reinterpret_cast<GSHandle *>(&info.data));
+    if (!exists)
+        throw std::runtime_error("no story " + std::to_string(target));
+    return elevation;
+}
+
 // Replaces the content of a text or text label.
 void setText(API_TextType &text, API_ElementMemo &memo, rust::Str content) {
     text.nonBreaking = true; // no wrapping width to choose
@@ -219,7 +339,9 @@ API_AddonType CheckEnvironment(API_EnvirParams *envir) {
 }
 
 GSErrCode RegisterInterface(void) {
-    const GSErrCode err = arc_integration_register();
+    GSErrCode err = arc_integration_register();
+    if (err == NoError)
+        err = arc_publishing_register();
     if (err != NoError || arc_menu_len() == 0)
         return err;
 #if defined(ServerMainVers_2700)
@@ -240,6 +362,8 @@ GSErrCode Initialize(void) {
     if (err == NoError)
         err = arc_integration_install();
     if (err == NoError)
+        err = arc_publishing_install();
+    if (err == NoError)
         arc_on_load();
     return err;
 }
@@ -247,6 +371,7 @@ GSErrCode Initialize(void) {
 GSErrCode FreeData(void) {
     arc_on_unload();
     arc_integration_free();
+    arc_publishing_free();
     return NoError;
 }
 
@@ -649,10 +774,19 @@ ArcGuid arc_create_ruled_shell(rust::Slice<const double> points1, rust::Slice<co
 }
 
 ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                                rust::Slice<const double> arcs, double height, double story) {
+                                rust::Slice<const double> arcs, double height, double level,
+                                rust::Slice<const double> columns, rust::Slice<const double> rows, double flipped,
+                                double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_CurtainWallID, &memo.data);
+    // The primary pattern runs along the reference line, the secondary one up.
+    curtainWallGrid(memo.data, columns, rows);
+    // Creation places the base by planeOffset; storyRelLevel is only what is read back.
+    if (!std::isnan(level))
+        element.curtainWall.planeOffset = element.curtainWall.storyRelLevel = level;
+    if (!std::isnan(flipped))
+        element.curtainWall.flipped = flipped != 0;
     Int32 **unused = nullptr; // a reference line has no contour ends in the memo
     const API_Polygon line = path(points, ends, arcs, memo.data.coords, unused, memo.data.parcs);
     drop(unused);
@@ -662,27 +796,71 @@ ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<co
 }
 
 ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                         rust::Slice<const double> arcs, double story) {
+                         rust::Slice<const double> arcs, double height, double width, std::int32_t steps,
+                         double riserHeight, double treadDepth, double level, double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_StairID, &memo.data);
+    set(element.stair.flightWidth, width);
+    set(element.stair.basePlane.basePoint.z, level);
+    if (!std::isnan(treadDepth))
+        pinTread(element.stair, treadDepth);
+    const UInt32 count = risers(element.stair, height, steps, riserHeight);
     API_StairPolylineData &line = memo.data.stairBaseLine;
     line.polygon = path(points, ends, arcs, line.coords, line.pends, line.parcs);
-    return create(element, &memo.data, story);
+    // These describe the edges and corners of the tool's baseline; Archicad derives new ones.
+    dropArray(line.edgeData);
+    dropArray(line.vertexData);
+    const ArcGuid guid = create(element, &memo.data, story);
+    if (count > 0) {
+        API_Element made = {};
+        made.header.guid = arc::toApi(guid);
+        arc::check(ACAPI_Element_Get(&made));
+        if (made.stair.stepNum != count) {
+            GS::Array<API_Guid> list;
+            list.Push(made.header.guid);
+            arc::check(ACAPI_Element_Delete(list));
+            throw std::runtime_error("Archicad would lay this stair out with " + std::to_string(made.stair.stepNum) +
+                                     " risers instead of " + std::to_string(count));
+        }
+    }
+    return guid;
 }
 
 ArcGuid arc_create_railing(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                           rust::Slice<const double> arcs, double story) {
+                           rust::Slice<const double> arcs, double height, double level, double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_RailingID, &memo.data);
+    set(element.railing.defSegment.height, height);
+    set(element.railing.bottomOffset, level);
     Int32 **unused = nullptr;
     const API_Polygon line = path(points, ends, arcs, memo.data.coords, unused, memo.data.parcs);
     drop(unused);
+    // Archicad places a railing by the elevation of its corners above the project zero, and
+    // puts it on the active story whatever the element says.
+    short target = 0, active = 0;
+    const double elevation = storyElevation(story, target, active);
+    const double offset = element.railing.bottomOffset;
     drop(memo.data.polyZCoords);
-    memo.data.polyZCoords = allocate<double>(line.nCoords + 1); // level: all zero
+    memo.data.polyZCoords = allocate<double>(line.nCoords + 1);
+    for (Int32 i = 1; i <= line.nCoords; ++i)
+        (*memo.data.polyZCoords)[i] = elevation + offset;
     element.railing.nVertices = static_cast<UInt32>(line.nCoords);
-    return create(element, &memo.data, story);
+    const ArcGuid guid = create(element, &memo.data, story);
+    if (target != active) {
+        API_Element made = {};
+        made.header.guid = arc::toApi(guid);
+        arc::check(ACAPI_Element_Get(&made));
+        API_Element mask = {};
+        ACAPI_ELEMENT_MASK_CLEAR(mask);
+        made.header.floorInd = target;
+        made.railing.bottomOffset = offset;
+        ACAPI_ELEMENT_MASK_SET(mask, API_Elem_Head, floorInd);
+        ACAPI_ELEMENT_MASK_SET(mask, API_RailingType, bottomOffset);
+        arc::check(ACAPI_Element_Change(&made, &mask, nullptr, 0, true));
+    }
+    return guid;
 }
 
 ArcGuid arc_create_wall_dimension(const ArcGuid &wall, double x, double y, double story) {

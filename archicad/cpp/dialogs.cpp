@@ -3,7 +3,9 @@
 #include "archicad/src/dialogs/bridge.rs.h"
 
 #include "API_Guid.hpp"
+#include "BM.hpp"
 #include "DGModule.hpp"
+#include "RS.hpp"
 
 #include <algorithm>
 #include <map>
@@ -23,6 +25,19 @@ constexpr short kHeader = 20;
 constexpr int kColumn = 90;
 constexpr int kScrollBar = 20;
 constexpr int kTreeLabel = 256;
+constexpr short kIcon = 16;
+// Written by cargo-archicad: the icon names, and the icons from kIcons on in the same order.
+constexpr short kIconNames = 32520;
+constexpr short kIcons = 32600;
+
+DG::Icon ownIcon(std::int16_t id) {
+    return id == 0 ? DG::Icon() : DG::Icon(ACAPI_GetOwnResModule(), id);
+}
+
+// The box of a tree item is one of DG's own icons.
+DG::Icon checkIcon(bool checked) {
+    return DG::Icon(SysResModule, checked ? DG::TreeView::CheckedIcon : DG::TreeView::UncheckedIcon);
+}
 
 short toShort(int value) {
     return static_cast<short>((std::min)(value, 32000));
@@ -72,6 +87,7 @@ int fieldHeight(const ArcField &field, int width) {
         case 8:
             return 0;
         case 9:
+        case 10:
             return (std::min)((std::max)(options, 5), 10) * kLine + 4;
         default:
             return kRow;
@@ -98,6 +114,71 @@ struct Row {
     std::unique_ptr<DG::SingleSelTreeView> tree;
     // The tree's items, in the order of the field's options.
     std::vector<Int32> nodes;
+    // Of a tree with checkboxes, in the same order; empty for other fields.
+    std::vector<bool> checked;
+    // The option shown on each line of a list or table, which sorting changes.
+    std::vector<std::uint32_t> order;
+    bool sortable = false;
+    // The column the table is sorted by, counting from 1; 0 if it is not.
+    short sortColumn = 0;
+    bool descending = false;
+
+    // It needs watching even without a change callback.
+    bool active() const { return sortable || !checked.empty(); }
+
+    void toggle(Int32 node) {
+        for (std::size_t i = 0; i < checked.size(); ++i) {
+            if (nodes[i] == node) {
+                checked[i] = !checked[i];
+                tree->SetItemStateIcon(node, checkIcon(checked[i]));
+            }
+        }
+    }
+
+    // Lines are 1-based in DG.
+    void selectRows(const std::vector<std::uint32_t> &selection) {
+        list()->DeselectItem(DG::ListBox::AllItems);
+        for (std::size_t line = 0; line < order.size(); ++line) {
+            if (std::find(selection.begin(), selection.end(), order[line]) != selection.end())
+                list()->SelectItem(toShort(static_cast<int>(line) + 1));
+        }
+    }
+
+    // In increasing order.
+    std::vector<std::uint32_t> selectedRows() const {
+        std::vector<std::uint32_t> out;
+        for (std::size_t line = 0; line < order.size(); ++line) {
+            if (isSelected(toShort(static_cast<int>(line) + 1)))
+                out.push_back(order[line]);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    void sort(const ArcField &field, short column) {
+        const std::size_t columns = field.columns.size();
+        if (!sortable || column < 1 || static_cast<std::size_t>(column) > columns)
+            return;
+        const std::vector<std::uint32_t> selection = selectedRows();
+        descending = column == sortColumn && !descending;
+        sortColumn = column;
+        const rust::Vec<std::uint32_t> sorted =
+            arc_dialogs_sort({field.options.data(), field.options.size()}, columns,
+                             static_cast<std::size_t>(column - 1), descending);
+        order.assign(sorted.begin(), sorted.end());
+        for (std::size_t line = 0; line < order.size(); ++line) {
+            const short item = toShort(static_cast<int>(line) + 1);
+            for (std::size_t i = 0; i < columns; ++i)
+                list()->SetTabItemText(item, toShort(static_cast<int>(i) + 1),
+                                       arc::uni(field.options[order[line] * columns + i]));
+            if (order[line] < field.icons.size())
+                list()->SetTabItemIcon(item, 1, ownIcon(field.icons[order[line]]));
+        }
+        selectRows(selection);
+        for (std::size_t i = 1; i <= columns; ++i)
+            list()->SetHeaderItemArrowType(toShort(static_cast<int>(i)), DG::ListBox::NoArrow);
+        list()->SetHeaderItemArrowType(column, descending ? DG::ListBox::Down : DG::ListBox::Up);
+    }
 
     DG::ListBox *list() const {
         if (single)
@@ -146,12 +227,14 @@ struct Row {
             choice->SelectItem(toShort(static_cast<int>(field.selected) + 1));
         if (field.selected < radios.size())
             radios[field.selected]->Select();
-        if (list() != nullptr) {
-            list()->DeselectItem(DG::ListBox::AllItems);
-            for (const std::uint32_t row : field.selection)
-                list()->SelectItem(toShort(static_cast<int>(row) + 1));
-        }
-        if (tree) {
+        if (list() != nullptr)
+            selectRows({field.selection.begin(), field.selection.end()});
+        if (!checked.empty()) {
+            for (std::size_t i = 0; i < checked.size(); ++i) {
+                checked[i] = std::find(field.selection.begin(), field.selection.end(), i) != field.selection.end();
+                tree->SetItemStateIcon(nodes[i], checkIcon(checked[i]));
+            }
+        } else if (tree) {
             tree->DeselectItem(DG::TreeView::AllItems);
             for (const std::uint32_t row : field.selection) {
                 if (row < nodes.size())
@@ -176,13 +259,16 @@ struct Row {
         }
         if (list() != nullptr) {
             field.selection.clear();
-            const int count = list()->GetItemCount();
-            for (int item = 1; item <= count; ++item) {
-                if (isSelected(toShort(item)))
-                    field.selection.push_back(static_cast<std::uint32_t>(item - 1));
-            }
+            for (const std::uint32_t row : selectedRows())
+                field.selection.push_back(row);
         }
-        if (tree) {
+        if (!checked.empty()) {
+            field.selection.clear();
+            for (std::size_t i = 0; i < checked.size(); ++i) {
+                if (checked[i])
+                    field.selection.push_back(static_cast<std::uint32_t>(i));
+            }
+        } else if (tree) {
             field.selection.clear();
             const Int32 selected = tree->GetSelectedItem();
             for (std::size_t i = 0; i < nodes.size(); ++i) {
@@ -234,8 +320,8 @@ public:
             top += add(i, GetReference(), top, width) + kGap;
         if (i < fields.size())
             top += addTabs(i, top, width) + kGap;
-        if (watch) {
-            for (Row &row : rows)
+        for (Row &row : rows) {
+            if (watch || row.active())
                 observe(row, true);
         }
 
@@ -261,8 +347,8 @@ public:
     ~ArcModal() {
         for (auto &button : buttons)
             button->Detach(*this);
-        if (watch) {
-            for (Row &row : rows)
+        for (Row &row : rows) {
+            if (watch || row.active())
                 observe(row, false);
         }
     }
@@ -329,17 +415,24 @@ private:
                                                                     DG::ListBox::PartialItems, header,
                                                                     headerSize, DG::ListBox::Frame);
                 fill(*row.single, field, inputWidth);
+                prepare(row, field);
                 break;
             case 7:
                 row.multi = std::make_unique<DG::MultiSelListBox>(parent, input, DG::ListBox::VScroll,
                                                                   DG::ListBox::PartialItems, header,
                                                                   headerSize, DG::ListBox::Frame);
                 fill(*row.multi, field, inputWidth);
+                prepare(row, field);
                 break;
             case 9:
+            case 10:
                 row.tree = std::make_unique<DG::SingleSelTreeView>(
                     parent, input, toShort(kTreeLabel), DG::TreeView::NoLabelEdit, DG::TreeView::NoDragDrop,
                     DG::TreeView::RootButton, DG::TreeView::Frame);
+                if (field.kind == 10) {
+                    row.tree->SetStateIconSize(kIcon, kIcon);
+                    row.checked.resize(field.options.size());
+                }
                 fill(*row.tree, field, row.nodes);
                 break;
             default:
@@ -347,6 +440,15 @@ private:
         }
         row.write(field);
         return height;
+    }
+
+    static void prepare(Row &row, const ArcField &field) {
+        const std::size_t columns = (std::max<std::size_t>)(field.columns.size(), 1);
+        for (std::size_t i = 0; i < field.options.size() / columns; ++i)
+            row.order.push_back(static_cast<std::uint32_t>(i));
+        row.sortable = field.sortable;
+        if (row.sortable)
+            row.list()->SetHeaderPushableButtons(true);
     }
 
     // Creates the tab control and its pages from field `first`, a tab, to the last one.
@@ -412,18 +514,25 @@ private:
             if (column == 1)
                 list.AppendItem();
             list.SetTabItemText(DG::ListBox::BottomItem, column, arc::uni(field.options[cell]));
+            const std::size_t line = cell / count;
+            if (column == 1 && line < field.icons.size())
+                list.SetTabItemIcon(DG::ListBox::BottomItem, column, ownIcon(field.icons[line]));
         }
     }
 
     static void fill(DG::TreeView &tree, const ArcField &field, std::vector<Int32> &nodes) {
         // The last item added at each depth.
         std::vector<Int32> parents;
+        if (!field.icons.empty())
+            tree.SetNormalIconSize(kIcon, kIcon);
         for (std::size_t i = 0; i < field.options.size() && i < field.depths.size(); ++i) {
             const std::size_t depth = (std::min<std::size_t>)(field.depths[i], parents.size());
             const Int32 parent =
                 depth == 0 ? static_cast<Int32>(DG::TreeView::RootItem) : parents[depth - 1];
             const Int32 node = tree.AppendItem(parent);
             tree.SetItemText(node, arc::uni(field.options[i]));
+            if (i < field.icons.size())
+                tree.SetItemNormalIcon(node, ownIcon(field.icons[i]));
             parents.resize(depth);
             parents.push_back(node);
             nodes.push_back(node);
@@ -476,10 +585,42 @@ private:
     void ListBoxSelectionChanged(const DG::ListBoxSelectionEvent &ev) override { changed(ev.GetSource()); }
     void TreeViewSelectionChanged(const DG::TreeViewSelectionEvent &ev) override { changed(ev.GetSource()); }
 
+    void ListBoxHeaderItemClicked(const DG::ListBoxHeaderItemClickEvent &ev) override {
+        try {
+            if (busy)
+                return;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                if (static_cast<const DG::ListBox *>(ev.GetSource()) == rows[i].list()) {
+                    busy = true;
+                    rows[i].sort(fields[i], ev.GetHeaderItem());
+                    busy = false;
+                    return;
+                }
+            }
+        } catch (...) {
+            busy = false;
+        }
+    }
+
+    void TreeViewStateIconClicked(const DG::TreeViewClickEvent &ev, bool *) override {
+        try {
+            if (busy)
+                return;
+            for (Row &row : rows) {
+                if (!row.checked.empty() && static_cast<const DG::TreeView *>(ev.GetSource()) == row.tree.get()) {
+                    row.toggle(ev.GetTreeItem());
+                    changed(ev.GetSource());
+                    return;
+                }
+            }
+        } catch (...) {
+        }
+    }
+
     void changed(const DG::Item *source) {
         try {
             // The callback may open a dialog of its own, and move the focus.
-            if (busy)
+            if (busy || !watch)
                 return;
             for (std::size_t i = 0; i < rows.size(); ++i) {
                 if (rows[i].has(source)) {
@@ -681,6 +822,15 @@ GSErrCode paletteControl(Int32 referenceID, API_PaletteMessageID message, GS::In
     }
     return NoError;
 }
+
+GSErrCode onPetItem(short value) {
+    try {
+        if (value >= 0)
+            arc_dialogs_pet(static_cast<std::size_t>(value));
+    } catch (...) {
+    }
+    return NoError;
+}
 } // namespace
 
 std::int32_t arc_dialogs_modal(rust::Str title, rust::Slice<ArcField> fields,
@@ -738,6 +888,46 @@ void arc_dialogs_dock(rust::Str title, bool docked) {
 bool arc_dialogs_is_docked(rust::Str title) {
     const auto found = palettes.find(paletteId(title));
     return found != palettes.end() && found->second->IsDocked();
+}
+
+std::int16_t arc_dialogs_icon(rust::Str name) {
+    const GS::UniString wanted = arc::uni(name);
+    for (short index = 1;; ++index) {
+        GS::UniString found;
+        RSGetIndString(&found, kIconNames, index, ACAPI_GetOwnResModule());
+        if (found.IsEmpty())
+            break;
+        if (found == wanted)
+            return static_cast<std::int16_t>(kIcons + index - 1);
+    }
+    throw std::runtime_error("no icon named \"" + std::string(name.data(), name.size()) +
+                             "\" in [package.metadata.archicad] of Cargo.toml");
+}
+
+void arc_dialogs_pet_palette(rust::Slice<const std::int16_t> icons, std::size_t columns) {
+    const std::size_t count = icons.size();
+    short **ids = reinterpret_cast<short **>(BMhAll(static_cast<GSSize>(count * sizeof(short))));
+    if (ids == nullptr)
+        throw std::runtime_error("out of memory");
+    for (std::size_t i = 0; i < count; ++i)
+        (*ids)[i] = icons[i];
+
+    API_PetPaletteType info = {};
+    // Has to differ between palettes with other items.
+    info.petPaletteID = icons[0];
+    info.nCols = toShort(static_cast<int>(columns));
+    info.nRows = toShort(static_cast<int>(count / columns));
+    info.petIconIDsHdl = ids;
+    info.petIconResModule = ACAPI_GetOwnResModule();
+#if defined(ServerMainVers_2700)
+    const GSErrCode err = ACAPI_Dialog_PetPalette(&info, onPetItem);
+#else
+    const GSErrCode err = ACAPI_Interface(APIIo_PetPaletteID, &info, reinterpret_cast<void *>(onPetItem));
+#endif
+    BMhKill(reinterpret_cast<GSHandle *>(&ids));
+    arc::check(err);
+    // The function behind it has to stay.
+    ACAPI_KeepInMemory(true);
 }
 
 void arc_dialogs_close_all() {

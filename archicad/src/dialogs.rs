@@ -22,7 +22,9 @@
 //!
 //! Fields can be text, numbers, checkboxes, pop-ups, radio buttons, lists with one or
 //! several selected rows, [tables](Dialog::table) with column headers and
-//! [trees](Dialog::tree). Long dialogs can be split into [tabs](Dialog::tab):
+//! [trees](Dialog::tree), also with [checkboxes](Dialog::check_tree). The columns of a table can
+//! be [sortable](Dialog::sortable), and rows and items can have [icons](Dialog::icons).
+//! Long dialogs can be split into [tabs](Dialog::tab):
 //!
 //! ```no_run
 //! # fn main() -> archicad::Result<()> {
@@ -99,9 +101,26 @@
 //! [`dockable(false)`](Palette::dockable) says otherwise. Make it
 //! [`resizable`](Palette::resizable) so that its buttons fill the width of the dock.
 //! [`set_palette_docked`] and [`palette_is_docked`] do the same from code.
+//!
+//! A [`PetPalette`] is Archicad's small palette of icons to pick a method from.
+//!
+//! # Icons
+//!
+//! Declare SVG files in Cargo.toml, with a path from the package's folder, and refer to them by
+//! name. `cargo archicad` compiles them into the add-on. `size` is in pixels and defaults to 16,
+//! which fits lists and trees; a pet palette needs 22.
+//!
+//! ```toml
+//! [package.metadata.archicad]
+//! icons = [
+//!     { name = "room", file = "icons/room.svg" },
+//!     { name = "line", file = "icons/line.svg", size = 22 },
+//! ]
+//! ```
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
@@ -140,9 +159,9 @@ impl Answer {
         &self.button
     }
 
-    /// The value of the field with this label. A [`Dialog::multi_list`] or
-    /// [`Dialog::multi_table`] has no [`Value`] (use [`selected`](Answer::selected)), nor
-    /// has a list, table or tree with nothing selected.
+    /// The value of the field with this label. A [`Dialog::multi_list`],
+    /// [`Dialog::multi_table`] or [`Dialog::check_tree`] has no [`Value`] (use
+    /// [`selected`](Answer::selected)), nor has a list, table or tree with nothing selected.
     pub fn get(&self, label: &str) -> Option<&Value> {
         self.values
             .iter()
@@ -183,7 +202,8 @@ impl Answer {
         }
     }
 
-    /// The indices of the selected rows of a list, a table or a tree, in increasing order.
+    /// The indices of the selected rows of a list, a table or a tree, or of the checked items
+    /// of a [`Dialog::check_tree`], in increasing order. Sorting a table does not change them.
     pub fn selected(&self, label: &str) -> Option<&[usize]> {
         self.selections
             .iter()
@@ -204,6 +224,8 @@ enum Control {
     MultiList(Vec<usize>),
     // At most one item.
     Tree(Vec<usize>),
+    // The checked items.
+    CheckTree(Vec<usize>),
 }
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]
@@ -221,6 +243,12 @@ struct Input {
     enabled: bool,
     // Set by a change callback, not yet shown.
     dirty: bool,
+    // The user can sort by clicking a column header.
+    sortable: bool,
+    // An icon name, or "", for each row or item; empty for none at all.
+    icons: Vec<String>,
+    // The resource ids of `icons`, 0 for none. Looked up when the dialog is shown.
+    icon_ids: Vec<i16>,
 }
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]
@@ -246,13 +274,16 @@ impl Input {
             Control::Checkbox(checked) => Value::Checked(*checked),
             Control::PopUp(index) | Control::Radio(index) => Value::Choice(*index),
             Control::List(rows) | Control::Tree(rows) => Value::Choice(*rows.first()?),
-            Control::MultiList(_) => return None,
+            Control::MultiList(_) | Control::CheckTree(_) => return None,
         })
     }
 
     fn rows(&self) -> Option<&[usize]> {
         match &self.control {
-            Control::List(rows) | Control::MultiList(rows) | Control::Tree(rows) => Some(rows),
+            Control::List(rows)
+            | Control::MultiList(rows)
+            | Control::Tree(rows)
+            | Control::CheckTree(rows) => Some(rows),
             _ => None,
         }
     }
@@ -322,7 +353,7 @@ impl Form<'_> {
         }
     }
 
-    /// The selected rows of a list, a table or a tree.
+    /// Like [`Answer::selected`].
     pub fn selected(&self, label: &str) -> Option<&[usize]> {
         self.input(label)?.rows()
     }
@@ -393,8 +424,9 @@ impl Form<'_> {
         })
     }
 
-    /// Selects exactly these rows of a list or table; none of them if `rows` is empty. A
-    /// single selection list, table or tree takes one row at most.
+    /// Selects exactly these rows of a list or table, or checks exactly these items of a
+    /// [`Dialog::check_tree`]; none of them if `rows` is empty. A single selection list, table
+    /// or tree takes one row at most.
     pub fn set_selected(&mut self, label: &str, rows: &[usize]) -> Result<()> {
         let mut rows = rows.to_vec();
         rows.sort_unstable();
@@ -405,7 +437,7 @@ impl Form<'_> {
             }
             match &mut input.control {
                 Control::List(old) | Control::Tree(old) if rows.len() <= 1 => *old = rows,
-                Control::MultiList(old) => *old = rows,
+                Control::MultiList(old) | Control::CheckTree(old) => *old = rows,
                 _ => return false,
             }
             true
@@ -488,6 +520,8 @@ pub struct Dialog {
     fields: Vec<Field>,
     buttons: Vec<String>,
     on_change: Option<Change>,
+    // A modifier such as `sortable` was used on the wrong field.
+    misused: Option<&'static str>,
 }
 
 impl Dialog {
@@ -498,6 +532,7 @@ impl Dialog {
             fields: Vec::new(),
             buttons: vec!["OK".to_owned(), "Cancel".to_owned()],
             on_change: None,
+            misused: None,
         }
     }
 
@@ -581,9 +616,53 @@ impl Dialog {
     /// Each item is given as its depth and its text, parents before their children: an item
     /// of depth 0 is at the root, one of depth 1 is a child of the last item of depth 0, and
     /// so on. The index of an item is its position in `items`. All items start expanded.
-    pub fn tree(mut self, label: &str, items: &[(usize, &str)], selected: Option<usize>) -> Self {
+    pub fn tree(self, label: &str, items: &[(usize, &str)], selected: Option<usize>) -> Self {
+        self.items(label, Control::Tree(selected.into_iter().collect()), items)
+    }
+
+    /// A [`tree`](Dialog::tree) with a checkbox on each item, initially checked for those at
+    /// the indices `checked`. Read them with [`Answer::selected`].
+    ///
+    /// The checkboxes are independent of each other. To check the children with their parent,
+    /// say, use [`on_change`](Dialog::on_change) and [`Form::set_selected`].
+    pub fn check_tree(self, label: &str, items: &[(usize, &str)], checked: &[usize]) -> Self {
+        let mut checked = checked.to_vec();
+        checked.sort_unstable();
+        checked.dedup();
+        self.items(label, Control::CheckTree(checked), items)
+    }
+
+    /// Lets the user sort the [`table`](Dialog::table) or [`multi_table`](Dialog::multi_table)
+    /// added just before, by clicking a column header; clicking it again reverses the order.
+    /// Columns of numbers are sorted by value. Row indices, as in [`Answer::selected`], keep
+    /// referring to the rows in the order they were given.
+    pub fn sortable(mut self) -> Self {
+        match self.fields.last_mut() {
+            Some(Field::Input(input)) if !input.columns.is_empty() => input.sortable = true,
+            _ => self.misused = Some("sortable() must follow a table"),
+        }
+        self
+    }
+
+    /// Gives the list, table or tree added just before an icon on each row or item. `names` has
+    /// one entry for each: a name from `icons` in Cargo.toml, or `""` for no icon. See the
+    /// [module documentation](self#icons).
+    pub fn icons(mut self, names: &[&str]) -> Self {
+        match self.fields.last_mut() {
+            Some(Field::Input(input)) if input.rows().is_some() && input.count() == names.len() => {
+                input.icons = names.iter().map(|&name| name.to_owned()).collect();
+            }
+            _ => {
+                self.misused =
+                    Some("icons() needs one name per row or item of the list or tree before it");
+            }
+        }
+        self
+    }
+
+    fn items(mut self, label: &str, control: Control, items: &[(usize, &str)]) -> Self {
         let texts: Vec<&str> = items.iter().map(|&(_, text)| text).collect();
-        self = self.input(label, Control::Tree(selected.into_iter().collect()), &texts);
+        self = self.input(label, control, &texts);
         if let Some(Field::Input(input)) = self.fields.last_mut() {
             input.depths = items.iter().map(|&(depth, _)| depth).collect();
         }
@@ -636,6 +715,9 @@ impl Dialog {
             uneven: false,
             enabled: true,
             dirty: false,
+            sortable: false,
+            icons: Vec::new(),
+            icon_ids: Vec::new(),
         }));
         self
     }
@@ -643,6 +725,9 @@ impl Dialog {
     fn check(&self) -> Result<()> {
         if self.buttons.is_empty() {
             return Err(Error::Other("a dialog needs a button".into()));
+        }
+        if let Some(mistake) = self.misused {
+            return Err(Error::Other(mistake.into()));
         }
         let mut seen = Vec::new();
         for input in inputs(&self.fields) {
@@ -670,9 +755,10 @@ impl Dialog {
                 Control::PopUp(index) | Control::Radio(index) => {
                     Some(*index).filter(|&i| i >= input.count())
                 }
-                Control::List(rows) | Control::MultiList(rows) | Control::Tree(rows) => {
-                    rows.iter().copied().find(|&i| i >= input.count())
-                }
+                Control::List(rows)
+                | Control::MultiList(rows)
+                | Control::Tree(rows)
+                | Control::CheckTree(rows) => rows.iter().copied().find(|&i| i >= input.count()),
                 _ => None,
             };
             if let Some(index) = missing {
@@ -698,7 +784,12 @@ impl Dialog {
     }
 
     #[cfg(archicad_native)]
-    fn run(self) -> Result<Option<Answer>> {
+    fn run(mut self) -> Result<Option<Answer>> {
+        for field in &mut self.fields {
+            if let Field::Input(input) = field {
+                input.icon_ids = icon_ids(&input.icons)?;
+            }
+        }
         let watch = self.on_change.is_some();
         let mut handler = ArcHandler {
             fields: self.fields,
@@ -807,6 +898,153 @@ impl Palette {
     }
 }
 
+/// The resource ids of icons declared in Cargo.toml, 0 for `""`.
+#[cfg(archicad_native)]
+fn icon_ids(names: &[String]) -> Result<Vec<i16>> {
+    names
+        .iter()
+        .map(|name| {
+            if name.is_empty() {
+                Ok(0)
+            } else {
+                Ok(bridge::ffi::arc_dialogs_icon(name)?)
+            }
+        })
+        .collect()
+}
+
+/// Archicad's small floating palette of icons, such as the one that offers the ways to draw a
+/// wall. It can only be shown over a drawing window, and not while input is already running.
+///
+/// The icons are declared in Cargo.toml with `size = 22`, see the
+/// [module documentation](self#icons). Palettes of one add-on must start with different icons.
+///
+/// ```no_run
+/// use archicad::dialogs::PetPalette;
+///
+/// fn pick() -> archicad::Result<()> {
+///     PetPalette::new()
+///         .item("line")
+///         .item("arc")
+///         .show(|index| archicad::report!("item {index}"))
+/// }
+/// ```
+#[derive(Debug, Default)]
+#[must_use = "nothing happens until `show` is called"]
+pub struct PetPalette {
+    icons: Vec<String>,
+    columns: Option<usize>,
+}
+
+impl PetPalette {
+    /// A palette without items yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// An item, shown as the icon of this name.
+    pub fn item(mut self, icon: &str) -> Self {
+        self.icons.push(icon.to_owned());
+        self
+    }
+
+    /// How many items a line has. They are all on one line unless this is set; the number of
+    /// items must be a multiple of it.
+    pub fn columns(mut self, columns: usize) -> Self {
+        self.columns = Some(columns);
+        self
+    }
+
+    fn check(&self) -> Result<usize> {
+        let count = self.icons.len();
+        let columns = self.columns.unwrap_or(count);
+        if count == 0 || count > 32 || self.icons.iter().any(String::is_empty) {
+            return Err(Error::Other(
+                "a pet palette needs 1 to 32 items, each with an icon".into(),
+            ));
+        }
+        if columns == 0 || !count.is_multiple_of(columns) {
+            return Err(Error::Other(
+                "the items of a pet palette must fill its columns".into(),
+            ));
+        }
+        Ok(columns)
+    }
+
+    /// Shows the palette. `on_choose` gets the index of the item the user picks, counting from
+    /// 0; errors and panics in it are shown to the user. It is kept until the next pet palette
+    /// is shown, and may be run after this has returned.
+    pub fn show(self, on_choose: impl FnMut(usize) -> Result<()> + 'static) -> Result<()> {
+        let columns = self.check()?;
+        #[cfg(archicad_native)]
+        {
+            let icons = icon_ids(&self.icons)?;
+            let callback: PetCallback = Rc::new(RefCell::new(Box::new(on_choose)));
+            // Stored first: Archicad may call it before the function returns.
+            let old = PET.with(|p| p.replace(Some(callback)));
+            if let Err(error) = bridge::ffi::arc_dialogs_pet_palette(&icons, columns) {
+                let new = PET.with(|p| p.replace(old));
+                drop(new);
+                return Err(error.into());
+            }
+            drop(old);
+            Ok(())
+        }
+        #[cfg(not(archicad_native))]
+        {
+            let _ = (columns, on_choose);
+            Err(Error::NoHost)
+        }
+    }
+}
+
+type PetCallback = Rc<RefCell<Box<dyn FnMut(usize) -> Result<()>>>>;
+
+thread_local! {
+    static PET: RefCell<Option<PetCallback>> = const { RefCell::new(None) };
+}
+
+/// An item of a pet palette was picked.
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+fn arc_dialogs_pet(item: usize) {
+    let Some(callback) = PET.with(|p| p.borrow().clone()) else {
+        return;
+    };
+    let Ok(mut callback) = callback.try_borrow_mut() else {
+        return;
+    };
+    let error = match catch_unwind(AssertUnwindSafe(|| (*callback)(item))) {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e,
+        Err(panic) => panic_error(panic.as_ref()),
+    };
+    let _ = crate::alert("Add-on error", &error.to_string());
+}
+
+/// The order of a table's rows when sorted by `column`: numbers by value and before text,
+/// text ignoring case. Equal rows keep their order.
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+fn arc_dialogs_sort(cells: &[String], columns: usize, column: usize, descending: bool) -> Vec<u32> {
+    let rows: Vec<&[String]> = cells.chunks_exact(columns.max(1)).collect();
+    let key = |row: u32| {
+        let text = rows[row as usize].get(column).map_or("", String::as_str);
+        let number = text.trim().parse::<f64>().ok();
+        (number, text.to_lowercase())
+    };
+    let mut order: Vec<u32> = (0..rows.len() as u32).collect();
+    order.sort_by(|&a, &b| {
+        let ((a_number, a_text), (b_number, b_text)) = (key(a), key(b));
+        let found = match (a_number, b_number) {
+            (Some(a), Some(b)) => a.total_cmp(&b),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => a_text.cmp(&b_text),
+        };
+        if descending { found.reverse() } else { found }
+    });
+    order
+}
+
 /// Hides the palette with this title, if it is open.
 pub fn hide_palette(title: &str) -> Result<()> {
     native!(bridge::ffi::arc_dialogs_hide(title))
@@ -846,6 +1084,8 @@ pub(crate) fn shutdown() {
     #[cfg(archicad_native)]
     let _ = bridge::ffi::arc_dialogs_close_all();
     let old = PALETTES.with(|p| p.take());
+    drop(old);
+    let old = PET.with(|p| p.take());
     drop(old);
 }
 
@@ -923,6 +1163,64 @@ mod tests {
         assert!(
             Dialog::new("x")
                 .tree("n", &[(0, "a")], Some(1))
+                .check()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn check_trees_and_modifiers() {
+        let dialog = Dialog::new("x")
+            .check_tree("n", &[(0, "a"), (1, "b")], &[1, 1])
+            .icons(&["i", ""])
+            .table("t", &["a"], &[&["1"]], 0)
+            .sortable();
+        assert!(dialog.check().is_ok());
+        let mut fields = dialog.fields;
+        let mut form = Form {
+            changed: None,
+            fields: &mut fields,
+        };
+        assert_eq!(form.selected("n"), Some(&[1][..]));
+        assert_eq!(form.get("n"), None);
+        assert!(form.set_selected("n", &[0, 1]).is_ok());
+        assert!(form.set_choice("n", 0).is_err());
+
+        assert!(
+            Dialog::new("x")
+                .list("a", &["b"], 0)
+                .sortable()
+                .check()
+                .is_err()
+        );
+        assert!(
+            Dialog::new("x")
+                .list("a", &["b"], 0)
+                .icons(&[])
+                .check()
+                .is_err()
+        );
+        assert!(Dialog::new("x").text("a", "").icons(&[""]).check().is_err());
+    }
+
+    #[test]
+    fn tables_sort_numbers_by_value() {
+        let cells: Vec<String> = ["b", "10", "A", "9", "c", "x"].map(String::from).to_vec();
+        assert_eq!(arc_dialogs_sort(&cells, 2, 0, false), [1, 0, 2]);
+        assert_eq!(arc_dialogs_sort(&cells, 2, 1, false), [1, 0, 2]);
+        assert_eq!(arc_dialogs_sort(&cells, 2, 1, true), [2, 0, 1]);
+    }
+
+    #[test]
+    fn pet_palettes_fill_their_columns() {
+        let palette = PetPalette::new().item("a").item("b");
+        assert_eq!(palette.check().ok(), Some(2));
+        assert!(PetPalette::new().check().is_err());
+        assert!(
+            PetPalette::new()
+                .item("a")
+                .item("b")
+                .columns(3)
                 .check()
                 .is_err()
         );
