@@ -10,7 +10,7 @@ The library has its own version; your Archicad version is a feature. Enable exac
 
 ```toml
 [dependencies]
-archicad = { version = "0.1", features = ["v30"] }
+archicad = { version = "0.2", features = ["v30"] }
 ```
 
 | Feature | Archicad | DevKit | Generated functions | Skipped |
