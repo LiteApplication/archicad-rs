@@ -24,10 +24,13 @@ Archicad 25 and 26 have an older API with fewer typed functions. Names and signa
 ## Setup
 
 ```sh
-cargo install --path cargo-archicad      # once published: cargo install cargo-archicad
+cargo install cargo-archicad
 ```
 
-A dependency cannot add cargo commands, so the commands are installed separately.
+A dependency cannot add cargo commands, so the commands are installed separately. This installs the
+latest release; `cargo archicad new` then targets that Archicad version. For an older one, add for
+example `--version "~28.4001"`. To work on this repository instead, use
+`cargo install --path cargo-archicad`.
 
 | Host | Builds | Needs |
 |---|---|---|
@@ -42,7 +45,7 @@ which are covered by [Microsoft's license](https://go.microsoft.com/fwlink/?Link
 ## Use
 
 ```sh
-cargo archicad new my-addon --library ./archicad   # drop --library once published
+cargo archicad new my-addon     # --library <checkout>/archicad to use a local copy
 cd my-addon
 cargo archicad check            # type-check against the DevKit
 cargo archicad doc              # HTML docs of the API for this Archicad version
