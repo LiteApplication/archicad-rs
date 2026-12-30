@@ -1,0 +1,24 @@
+[package]
+name = "example-element"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Element Example"
+description = "Reading, moving, resizing and selecting existing elements"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 5
+menu = [
+    { id = "describe", label = "Describe the selection" },
+    { id = "move", label = "Move the selection 1 m along X" },
+    { id = "taller", label = "Make walls and columns 0.5 m taller" },
+    { id = "wider", label = "Make walls, columns and objects 10 cm wider" },
+    { id = "walls", label = "Keep only the walls selected" },
+]

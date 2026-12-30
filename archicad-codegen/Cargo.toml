@@ -1,0 +1,9 @@
+[package]
+name = "archicad-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generates safe Rust wrappers from the Archicad DevKit headers"
+
+[dependencies]
+clang = { version = "2", features = ["runtime", "clang_10_0"] }

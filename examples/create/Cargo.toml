@@ -1,0 +1,23 @@
+[package]
+name = "example-create"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Create Example"
+description = "Creating walls, columns and library objects"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 4
+menu = [
+    { id = "wall", label = "Draw a wall..." },
+    { id = "room", label = "Create a room..." },
+    { id = "object", label = "Place an object" },
+    { id = "chairs", label = "Place a row of chairs" },
+]

@@ -1,0 +1,22 @@
+[package]
+name = "example-menu"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Menu Example"
+description = "Menu items and the functions they run"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 2
+menu = [
+    { id = "selection", label = "Count the selection" },
+    { id = "report", label = "Write the selection to the report" },
+    { id = "about", label = "About" },
+]

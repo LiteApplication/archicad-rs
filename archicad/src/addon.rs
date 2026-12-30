@@ -1,0 +1,164 @@
+//! Add-on lifecycle: what Archicad calls, routed to the user's [`Addon`].
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crate::{Error, Result};
+
+/// An Archicad add-on. Register the implementing type with [`crate::addon!`].
+pub trait Addon: 'static {
+    /// Called once, when Archicad loads the add-on.
+    fn load(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    /// Called when a menu item is clicked. `id` is the one declared under
+    /// `[package.metadata.archicad]` in Cargo.toml.
+    fn menu(&mut self, id: &str) -> Result<()> {
+        let _ = id;
+        Ok(())
+    }
+
+    /// Called before Archicad unloads the add-on.
+    fn unload(&mut self) {}
+}
+
+/// Registers the add-on type. It is created with `Default` when Archicad first needs it.
+#[macro_export]
+macro_rules! addon {
+    ($ty:ty) => {
+        #[unsafe(no_mangle)]
+        fn __archicad_create_addon() -> ::std::boxed::Box<dyn $crate::Addon> {
+            ::std::boxed::Box::new(<$ty as ::std::default::Default>::default())
+        }
+    };
+}
+
+#[cfg(archicad_native)]
+unsafe extern "Rust" {
+    // Defined by `addon!` in the add-on crate.
+    safe fn __archicad_create_addon() -> Box<dyn Addon>;
+}
+
+#[cfg(not(archicad_native))]
+fn __archicad_create_addon() -> Box<dyn Addon> {
+    struct Nothing;
+    impl Addon for Nothing {}
+    Box::new(Nothing)
+}
+
+thread_local! {
+    // Archicad calls add-ons on its main thread only.
+    static ADDON: RefCell<Option<Box<dyn Addon>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the add-on, reporting errors and panics instead of crashing Archicad.
+fn with_addon(what: &str, f: impl FnOnce(&mut dyn Addon) -> Result<()>) {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        ADDON.with(|cell| {
+            // Re-entrant calls (an event raised by the add-on's own dialog) are ignored.
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                return Ok(());
+            };
+            f(slot.get_or_insert_with(__archicad_create_addon).as_mut())
+        })
+    }));
+    let error = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(e)) => e,
+        Err(panic) => Error::Other(
+            panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into()),
+        ),
+    };
+    let _ = crate::alert("Add-on error", &format!("{what}: {error}"));
+}
+
+/// Lets `menu_addon!` reject a misspelled id at compile time. Builds made without
+/// `cargo archicad` don't know the ids, and accept any.
+pub const fn declares_menu_id(id: &str) -> bool {
+    let (all, id) = (env!("ARCHICAD_MENU_IDS_JOINED").as_bytes(), id.as_bytes());
+    if all.is_empty() {
+        return true;
+    }
+    let (mut start, mut end) = (0, 0);
+    while end <= all.len() {
+        if end == all.len() || all[end] == 0x1f {
+            let mut i = 0;
+            while i < id.len() && start + i < end && all[start + i] == id[i] {
+                i += 1;
+            }
+            if i == id.len() && start + i == end {
+                return true;
+            }
+            start = end + 1;
+        }
+        end += 1;
+    }
+    false
+}
+
+fn menu_ids() -> impl Iterator<Item = &'static str> {
+    env!("ARCHICAD_MENU_IDS_JOINED")
+        .split('\u{1f}')
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+pub(crate) fn arc_menu_len() -> usize {
+    menu_ids().count()
+}
+
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+pub(crate) fn arc_on_menu(index: i16) {
+    // Item 1 of the string resource is the menu title, but Archicad counts items from 1.
+    let Some(id) = usize::try_from(index)
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .and_then(|i| menu_ids().nth(i))
+    else {
+        return;
+    };
+    with_addon(id, |addon| addon.menu(id));
+}
+
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+pub(crate) fn arc_on_load() {
+    with_addon("load", |addon| addon.load());
+}
+
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+pub(crate) fn arc_on_unload() {
+    with_addon("unload", |addon| {
+        addon.unload();
+        Ok(())
+    });
+}
+
+/// The body of an undoable command, handed to C++.
+pub(crate) struct UndoAction<'a> {
+    pub(crate) body: Option<Box<dyn FnOnce() -> Result<()> + 'a>>,
+    pub(crate) error: Option<Error>,
+}
+
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+impl UndoAction<'_> {
+    pub(crate) fn run(&mut self) -> bool {
+        let Some(body) = self.body.take() else {
+            return false;
+        };
+        match catch_unwind(AssertUnwindSafe(body)) {
+            Ok(Ok(())) => true,
+            Ok(Err(e)) => {
+                self.error = Some(e);
+                false
+            }
+            Err(_) => {
+                self.error = Some(Error::Other("panic inside an undoable command".into()));
+                false
+            }
+        }
+    }
+}

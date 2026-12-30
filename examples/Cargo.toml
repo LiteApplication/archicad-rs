@@ -1,0 +1,7 @@
+[workspace]
+resolver = "3"
+members = ["hello", "menu", "popup", "create", "element", "input", "project", "properties"]
+
+[workspace.dependencies]
+# In your own add-on: archicad = "30.3000" (Archicad 30, DevKit build 3000)
+archicad = { path = "../archicad" }

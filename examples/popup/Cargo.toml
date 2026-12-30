@@ -1,0 +1,22 @@
+[package]
+name = "example-popup"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Popup Example"
+description = "Message boxes and questions"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 3
+menu = [
+    { id = "message", label = "Show a message" },
+    { id = "delete", label = "Delete the selection..." },
+    { id = "choose", label = "Pick an element..." },
+]

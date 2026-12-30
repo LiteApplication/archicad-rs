@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["archicad", "archicad-codegen", "cargo-archicad"]
+exclude = ["examples"]
+
+[workspace.package]
+# <Archicad version>.<DevKit build>.<library patch>. scripts/release.py updates it.
+version = "30.3000.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+archicad-codegen = { path = "archicad-codegen", version = "=30.3000.0" }

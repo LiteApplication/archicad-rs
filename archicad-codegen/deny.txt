@@ -1,0 +1,3 @@
+# One function name per line: declarations that cannot be compiled or linked.
+# Declared by the Archicad 25 headers, but not in its libraries.
+ACAPI_AnalyticalModel_GetAnalyticalMemberPartRefCurve

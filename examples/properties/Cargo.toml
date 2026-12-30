@@ -1,0 +1,22 @@
+[package]
+name = "example-properties"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Properties Example"
+description = "Reading and writing element properties"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 8
+menu = [
+    { id = "list", label = "List the properties of the selection" },
+    { id = "number", label = "Number the Element IDs" },
+    { id = "change", label = "Change the custom properties" },
+]

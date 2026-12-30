@@ -1,0 +1,22 @@
+[package]
+name = "example-project"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Project Example"
+description = "Listing stories and layers, moving elements to a layer"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 7
+menu = [
+    { id = "stories", label = "List stories" },
+    { id = "layers", label = "List layers" },
+    { id = "move", label = "Move selection to layer Rust" },
+]
