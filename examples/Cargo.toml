@@ -3,6 +3,6 @@ resolver = "3"
 members = ["hello", "menu", "popup", "create", "element", "input", "project", "properties", "events", "commands", "body", "preferences", "elements_new", "custom_element", "dialogs", "callbacks", "integration", "documentation", "organize"]
 
 [workspace.dependencies]
-# In your own add-on: archicad = { version = "0.5", features = ["v30"] } for Archicad 30.
+# In your own add-on: archicad = { version = "0.6", features = ["v30"] } for Archicad 30.
 # scripts/release.py changes the feature to check the others.
 archicad = { path = "../archicad", features = ["v30"] }
