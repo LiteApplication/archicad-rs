@@ -18,6 +18,11 @@ constexpr short kWidth = 380;
 constexpr short kLabel = 130;
 constexpr short kButton = 100;
 constexpr short kPalette = 200;
+constexpr short kPaletteMin = 120;
+constexpr short kHeader = 20;
+constexpr int kColumn = 90;
+constexpr int kScrollBar = 20;
+constexpr int kTreeLabel = 256;
 
 short toShort(int value) {
     return static_cast<short>((std::min)(value, 32000));
@@ -27,8 +32,12 @@ DG::Rect rect(int left, int top, int width, int height) {
     return DG::Rect(toShort(left), toShort(top), toShort(left + width), toShort(top + height));
 }
 
-short dialogWidth(std::size_t buttons) {
-    return toShort((std::max<int>)(kWidth, static_cast<int>(buttons) * (kButton + kGap) + 2 * kMargin));
+short dialogWidth(rust::Slice<ArcField> fields, std::size_t buttons) {
+    int width = (std::max<int>)(kWidth, static_cast<int>(buttons) * (kButton + kGap) + 2 * kMargin);
+    // Tables with many columns widen the dialog.
+    for (std::size_t i = 0; i < fields.size(); ++i)
+        width = (std::max)(width, static_cast<int>(fields[i].columns.size()) * kColumn + kLabel + 4 * kMargin);
+    return toShort(width);
 }
 
 // Lines taken by a wrapped note, assuming about kChar pixels a character.
@@ -55,8 +64,15 @@ int fieldHeight(const ArcField &field, int width) {
         case 5:
             return (std::max)(options, 1) * kRow;
         case 6:
-        case 7:
-            return (std::min)((std::max)(options, 3), 8) * kLine + 4;
+        case 7: {
+            const int columns = static_cast<int>(field.columns.size());
+            const int count = columns > 0 ? options / columns : options;
+            return (std::min)((std::max)(count, 3), 8) * kLine + 4 + (columns > 0 ? kHeader : 0);
+        }
+        case 8:
+            return 0;
+        case 9:
+            return (std::min)((std::max)(options, 5), 10) * kLine + 4;
         default:
             return kRow;
     }
@@ -79,6 +95,9 @@ struct Row {
     std::vector<std::unique_ptr<DG::RadioButton>> radios;
     std::unique_ptr<DG::SingleSelListBox> single;
     std::unique_ptr<DG::MultiSelListBox> multi;
+    std::unique_ptr<DG::SingleSelTreeView> tree;
+    // The tree's items, in the order of the field's options.
+    std::vector<Int32> nodes;
 
     DG::ListBox *list() const {
         if (single)
@@ -95,7 +114,8 @@ struct Row {
                item == static_cast<const DG::Item *>(number.get()) ||
                item == static_cast<const DG::Item *>(check.get()) ||
                item == static_cast<const DG::Item *>(choice.get()) ||
-               item == static_cast<const DG::Item *>(list());
+               item == static_cast<const DG::Item *>(list()) ||
+               item == static_cast<const DG::Item *>(tree.get());
     }
 
     void enable(bool on) {
@@ -111,6 +131,8 @@ struct Row {
             radio->SetStatus(on);
         if (list() != nullptr)
             list()->SetStatus(on);
+        if (tree)
+            tree->SetStatus(on);
     }
 
     void write(const ArcField &field) {
@@ -128,6 +150,13 @@ struct Row {
             list()->DeselectItem(DG::ListBox::AllItems);
             for (const std::uint32_t row : field.selection)
                 list()->SelectItem(toShort(static_cast<int>(row) + 1));
+        }
+        if (tree) {
+            tree->DeselectItem(DG::TreeView::AllItems);
+            for (const std::uint32_t row : field.selection) {
+                if (row < nodes.size())
+                    tree->SelectItem(nodes[row]);
+            }
         }
         enable(field.enabled);
     }
@@ -153,6 +182,14 @@ struct Row {
                     field.selection.push_back(static_cast<std::uint32_t>(item - 1));
             }
         }
+        if (tree) {
+            field.selection.clear();
+            const Int32 selected = tree->GetSelectedItem();
+            for (std::size_t i = 0; i < nodes.size(); ++i) {
+                if (nodes[i] == selected)
+                    field.selection.push_back(static_cast<std::uint32_t>(i));
+            }
+        }
     }
 
     bool isSelected(short item) const {
@@ -164,6 +201,14 @@ struct Row {
     }
 };
 
+// A tab page on which items can be created: a panel's reference is protected.
+class ArcPage final : public DG::TabPage {
+public:
+    ArcPage(const DG::TabControl &tabs, short tab, short width, short height)
+        : DG::TabPage(tabs, tab, width, height) {}
+    using DG::TabPage::GetReference;
+};
+
 class ArcModal final : public DG::ModalDialog,
                        public DG::ButtonItemObserver,
                        public DG::TextEditBaseObserver,
@@ -171,79 +216,27 @@ class ArcModal final : public DG::ModalDialog,
                        public DG::CheckItemObserver,
                        public DG::PopUpObserver,
                        public DG::RadioItemObserver,
-                       public DG::ListBoxObserver {
+                       public DG::ListBoxObserver,
+                       public DG::TreeViewObserver {
 public:
     ArcModal(rust::Str title, rust::Slice<ArcField> fields, rust::Slice<const rust::String> labels,
              ArcHandler &handler, bool watch)
-        : DG::ModalDialog(DG::NativePoint(), dialogWidth(labels.size()),
-                          dialogHeight(fields, dialogWidth(labels.size())), GS::Guid()),
+        : DG::ModalDialog(DG::NativePoint(), dialogWidth(fields, labels.size()),
+                          dialogHeight(fields, dialogWidth(fields, labels.size())), GS::Guid()),
           fields(fields), handler(handler), watch(watch) {
-        const int width = dialogWidth(labels.size());
-        const int inputLeft = kMargin + kLabel;
-        const int inputWidth = width - kMargin - inputLeft;
+        const int width = dialogWidth(fields, labels.size());
+        rows = std::vector<Row>(fields.size());
+
+        // Fields before the first tab are on the dialog itself.
+        std::size_t i = 0;
         int top = kMargin;
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            const ArcField &field = fields[i];
-            Row row;
-            const int height = fieldHeight(field, width);
-            if (field.kind == 0) {
-                row.label = std::make_unique<DG::LeftText>(GetReference(), rect(kMargin, top, width - 2 * kMargin, height));
-                row.label->SetText(arc::uni(field.label));
-            } else if (field.kind != 3) {
-                row.label = std::make_unique<DG::LeftText>(GetReference(), rect(kMargin, top + 3, kLabel - kGap, kLine));
-                row.label->SetText(arc::uni(field.label));
-            }
-            const DG::Rect input = rect(inputLeft, top, inputWidth, height);
-            switch (field.kind) {
-                case 1:
-                    row.text = std::make_unique<DG::TextEdit>(GetReference(), input);
-                    break;
-                case 2:
-                    row.number = std::make_unique<DG::RealEdit>(GetReference(), input);
-                    break;
-                case 3:
-                    row.check = std::make_unique<DG::CheckBox>(GetReference(), input);
-                    row.check->SetText(arc::uni(field.label));
-                    break;
-                case 4:
-                    row.choice = std::make_unique<DG::PopUp>(GetReference(), input, 10, 4);
-                    for (const rust::String &option : field.options) {
-                        row.choice->AppendItem();
-                        row.choice->SetItemText(DG::PopUp::BottomItem, arc::uni(option));
-                    }
-                    break;
-                case 5: {
-                    int radioTop = top;
-                    for (const rust::String &option : field.options) {
-                        auto radio = std::make_unique<DG::RadioButton>(
-                            GetReference(), rect(inputLeft, radioTop, inputWidth, kRow), toShort(static_cast<int>(i) + 1));
-                        radio->SetText(arc::uni(option));
-                        row.radios.push_back(std::move(radio));
-                        radioTop += kRow;
-                    }
-                    break;
-                }
-                case 6:
-                    row.single = std::make_unique<DG::SingleSelListBox>(
-                        GetReference(), input, DG::ListBox::VScroll, DG::ListBox::PartialItems,
-                        DG::ListBox::NoHeader, 0, DG::ListBox::Frame);
-                    fill(*row.single, field, inputWidth);
-                    break;
-                case 7:
-                    row.multi = std::make_unique<DG::MultiSelListBox>(
-                        GetReference(), input, DG::ListBox::VScroll, DG::ListBox::PartialItems,
-                        DG::ListBox::NoHeader, 0, DG::ListBox::Frame);
-                    fill(*row.multi, field, inputWidth);
-                    break;
-                default:
-                    break;
-            }
-            if (field.kind != 0)
-                row.write(field);
-            if (watch)
+        for (; i < fields.size() && fields[i].kind != 8; ++i)
+            top += add(i, GetReference(), top, width) + kGap;
+        if (i < fields.size())
+            top += addTabs(i, top, width) + kGap;
+        if (watch) {
+            for (Row &row : rows)
                 observe(row, true);
-            rows.push_back(std::move(row));
-            top += height + kGap;
         }
 
         const int count = static_cast<int>(labels.size());
@@ -259,6 +252,7 @@ public:
         if (buttons.size() > 1)
             buttons.back()->SetAsCancel();
 
+        SetClientHeight(toShort(top + kRow + kMargin));
         SetTitle(arc::uni(title));
         ShowItems();
         Center();
@@ -281,14 +275,161 @@ public:
     std::int32_t clicked = -1;
 
 private:
-    static void fill(DG::ListBox &list, const ArcField &field, int width) {
-        list.SetTabFieldCount(1);
-        list.SetTabFieldProperties(1, 0, toShort(width), DG::ListBox::Left, DG::ListBox::EndTruncate);
-        list.SetItemHeight(kLine);
-        for (const rust::String &option : field.options) {
-            list.AppendItem();
-            list.SetTabItemText(DG::ListBox::BottomItem, 1, arc::uni(option));
+    // Creates the items of field i, and returns the height they take.
+    int add(std::size_t i, const DG::Panel &parent, int top, int width) {
+        const ArcField &field = fields[i];
+        Row &row = rows[i];
+        const int inputLeft = kMargin + kLabel;
+        const int inputWidth = width - kMargin - inputLeft;
+        const int height = fieldHeight(field, width);
+        if (field.kind == 0) {
+            row.label = std::make_unique<DG::LeftText>(parent, rect(kMargin, top, width - 2 * kMargin, height));
+            row.label->SetText(arc::uni(field.label));
+            return height;
         }
+        if (field.kind != 3) {
+            row.label = std::make_unique<DG::LeftText>(parent, rect(kMargin, top + 3, kLabel - kGap, kLine));
+            row.label->SetText(arc::uni(field.label));
+        }
+        const DG::Rect input = rect(inputLeft, top, inputWidth, height);
+        const bool table = !field.columns.empty();
+        const DG::ListBox::HeaderFlag header = table ? DG::ListBox::Header : DG::ListBox::NoHeader;
+        const short headerSize = table ? kHeader : 0;
+        switch (field.kind) {
+            case 1:
+                row.text = std::make_unique<DG::TextEdit>(parent, input);
+                break;
+            case 2:
+                row.number = std::make_unique<DG::RealEdit>(parent, input);
+                break;
+            case 3:
+                row.check = std::make_unique<DG::CheckBox>(parent, input);
+                row.check->SetText(arc::uni(field.label));
+                break;
+            case 4:
+                row.choice = std::make_unique<DG::PopUp>(parent, input, 10, 4);
+                for (const rust::String &option : field.options) {
+                    row.choice->AppendItem();
+                    row.choice->SetItemText(DG::PopUp::BottomItem, arc::uni(option));
+                }
+                break;
+            case 5: {
+                int radioTop = top;
+                for (const rust::String &option : field.options) {
+                    auto radio = std::make_unique<DG::RadioButton>(
+                        parent, rect(inputLeft, radioTop, inputWidth, kRow), toShort(static_cast<int>(i) + 1));
+                    radio->SetText(arc::uni(option));
+                    row.radios.push_back(std::move(radio));
+                    radioTop += kRow;
+                }
+                break;
+            }
+            case 6:
+                row.single = std::make_unique<DG::SingleSelListBox>(parent, input, DG::ListBox::VScroll,
+                                                                    DG::ListBox::PartialItems, header,
+                                                                    headerSize, DG::ListBox::Frame);
+                fill(*row.single, field, inputWidth);
+                break;
+            case 7:
+                row.multi = std::make_unique<DG::MultiSelListBox>(parent, input, DG::ListBox::VScroll,
+                                                                  DG::ListBox::PartialItems, header,
+                                                                  headerSize, DG::ListBox::Frame);
+                fill(*row.multi, field, inputWidth);
+                break;
+            case 9:
+                row.tree = std::make_unique<DG::SingleSelTreeView>(
+                    parent, input, toShort(kTreeLabel), DG::TreeView::NoLabelEdit, DG::TreeView::NoDragDrop,
+                    DG::TreeView::RootButton, DG::TreeView::Frame);
+                fill(*row.tree, field, row.nodes);
+                break;
+            default:
+                break;
+        }
+        row.write(field);
+        return height;
+    }
+
+    // Creates the tab control and its pages from field `first`, a tab, to the last one.
+    int addTabs(std::size_t first, int top, int width) {
+        const int frameWidth = width - 2 * kMargin;
+        tabs = std::make_unique<DG::NormalTab>(GetReference(), rect(kMargin, top, frameWidth, 10 * kRow));
+        std::vector<std::size_t> starts;
+        for (std::size_t i = first; i < fields.size(); ++i) {
+            if (fields[i].kind == 8) {
+                tabs->AppendItem();
+                starts.push_back(i);
+                tabs->SetItemText(toShort(static_cast<int>(starts.size())), arc::uni(fields[i].label));
+            }
+        }
+        starts.push_back(fields.size());
+
+        const short clientWidth = tabs->ClientWidthFromFrameWidth(toShort(frameWidth));
+        int tallest = kRow;
+        for (std::size_t page = 0; page + 1 < starts.size(); ++page) {
+            int height = 2 * kMargin - kGap;
+            for (std::size_t i = starts[page] + 1; i < starts[page + 1]; ++i)
+                height += fieldHeight(fields[i], clientWidth) + kGap;
+            tallest = (std::max)(tallest, height);
+        }
+        const short clientHeight = toShort(tallest);
+        tabs->SetClientSize(clientWidth, clientHeight);
+
+        for (std::size_t page = 0; page + 1 < starts.size(); ++page) {
+            auto added = std::make_unique<ArcPage>(*tabs, toShort(static_cast<int>(page) + 1), clientWidth,
+                                                   clientHeight);
+            int pageTop = kMargin;
+            for (std::size_t i = starts[page] + 1; i < starts[page + 1]; ++i)
+                pageTop += add(i, added->GetReference(), pageTop, clientWidth) + kGap;
+            added->ShowItems();
+            pages.push_back(std::move(added));
+        }
+        tabs->SelectItem(1);
+        return tabs->FrameHeightFromClientHeight(clientHeight);
+    }
+
+    static void fill(DG::ListBox &list, const ArcField &field, int width) {
+        const std::size_t columns = field.columns.size();
+        const short count = toShort(static_cast<int>((std::max<std::size_t>)(columns, 1)));
+        list.SetTabFieldCount(count);
+        if (columns > 0) {
+            list.SetHeaderSynchronState(false);
+            list.SetHeaderItemCount(count);
+        }
+        const int step = (width - (columns > 0 ? kScrollBar : 0)) / count;
+        for (short column = 1; column <= count; ++column) {
+            const int left = (column - 1) * step;
+            const int right = column == count ? width : left + step;
+            list.SetTabFieldProperties(column, toShort(left), toShort(right), DG::ListBox::Left,
+                                       DG::ListBox::EndTruncate);
+            if (columns > 0) {
+                list.SetHeaderItemSize(column, toShort(right - left));
+                list.SetHeaderItemText(column, arc::uni(field.columns[column - 1]));
+            }
+        }
+        list.SetItemHeight(kLine);
+        for (std::size_t cell = 0; cell < field.options.size(); ++cell) {
+            const short column = toShort(static_cast<int>(cell % count) + 1);
+            if (column == 1)
+                list.AppendItem();
+            list.SetTabItemText(DG::ListBox::BottomItem, column, arc::uni(field.options[cell]));
+        }
+    }
+
+    static void fill(DG::TreeView &tree, const ArcField &field, std::vector<Int32> &nodes) {
+        // The last item added at each depth.
+        std::vector<Int32> parents;
+        for (std::size_t i = 0; i < field.options.size() && i < field.depths.size(); ++i) {
+            const std::size_t depth = (std::min<std::size_t>)(field.depths[i], parents.size());
+            const Int32 parent =
+                depth == 0 ? static_cast<Int32>(DG::TreeView::RootItem) : parents[depth - 1];
+            const Int32 node = tree.AppendItem(parent);
+            tree.SetItemText(node, arc::uni(field.options[i]));
+            parents.resize(depth);
+            parents.push_back(node);
+            nodes.push_back(node);
+        }
+        for (const Int32 node : nodes)
+            tree.ExpandItem(node);
     }
 
     template <class Control, class Observer>
@@ -309,6 +450,7 @@ private:
         for (auto &radio : row.radios)
             observe(radio.get(), static_cast<DG::RadioItemObserver &>(*this), attach);
         observe(row.list(), static_cast<DG::ListBoxObserver &>(*this), attach);
+        observe(row.tree.get(), static_cast<DG::TreeViewObserver &>(*this), attach);
     }
 
     void ButtonClicked(const DG::ButtonClickEvent &ev) override {
@@ -332,6 +474,7 @@ private:
     void PopUpChanged(const DG::PopUpChangeEvent &ev) override { changed(ev.GetSource()); }
     void RadioItemChanged(const DG::RadioItemChangeEvent &ev) override { changed(ev.GetSource()); }
     void ListBoxSelectionChanged(const DG::ListBoxSelectionEvent &ev) override { changed(ev.GetSource()); }
+    void TreeViewSelectionChanged(const DG::TreeViewSelectionEvent &ev) override { changed(ev.GetSource()); }
 
     void changed(const DG::Item *source) {
         try {
@@ -372,6 +515,9 @@ private:
     ArcHandler &handler;
     const bool watch;
     bool busy = false;
+    // Destroyed in reverse order: the items before their pages, the pages before the control.
+    std::unique_ptr<DG::NormalTab> tabs;
+    std::vector<std::unique_ptr<ArcPage>> pages;
     std::vector<Row> rows;
     std::vector<std::unique_ptr<DG::Button>> buttons;
 };
@@ -399,11 +545,12 @@ std::int32_t paletteId(rust::Str title) {
 
 class ArcPalette final : public DG::Palette, public DG::ButtonItemObserver, public DG::PanelObserver {
 public:
-    ArcPalette(std::int32_t id, rust::Str title, rust::Slice<const rust::String> labels)
+    ArcPalette(std::int32_t id, rust::Str title, rust::Slice<const rust::String> labels, bool resizable)
         : DG::Palette(DG::NativePoint(), kPalette,
                       toShort(static_cast<int>(labels.size()) * (kRow + kGap) - kGap + 2 * kMargin),
-                      APIGuid2GSGuid(paletteGuid(title)), DG::Dialog::NoGrow, DG::Dialog::Close),
-          id(id) {
+                      APIGuid2GSGuid(paletteGuid(title)), resizable ? DG::Dialog::HGrow : DG::Dialog::NoGrow,
+                      DG::Dialog::Close),
+          resizable(resizable), id(id) {
         int top = kMargin;
         for (const rust::String &label : labels) {
             auto button = std::make_unique<DG::Button>(GetReference(),
@@ -415,6 +562,8 @@ public:
             top += kRow + kGap;
         }
         Attach(*this);
+        if (resizable)
+            SetMinClientWidth(kPaletteMin);
         SetTitle(arc::uni(title));
         ShowItems();
         Center();
@@ -449,8 +598,21 @@ public:
 
     // Archicad asked for it to be hidden for a while.
     bool suspended = false;
+    const bool resizable;
 
 private:
+    // Also when it is docked: the buttons follow the width.
+    void PanelResized(const DG::PanelResizeEvent &ev) override {
+        try {
+            const short change = ev.GetHorizontalChange();
+            BeginMoveResizeItems();
+            for (auto &button : buttons)
+                button->Resize(change, 0);
+            EndMoveResizeItems();
+        } catch (...) {
+        }
+    }
+
     void ButtonClicked(const DG::ButtonClickEvent &ev) override {
         try {
             for (std::size_t i = 0; i < buttons.size(); ++i) {
@@ -529,11 +691,12 @@ std::int32_t arc_dialogs_modal(rust::Str title, rust::Slice<ArcField> fields,
     return dialog.clicked;
 }
 
-std::int32_t arc_dialogs_palette(rust::Str title, rust::Slice<const rust::String> buttons) {
+std::int32_t arc_dialogs_palette(rust::Str title, rust::Slice<const rust::String> buttons, bool resizable,
+                                 bool dockable) {
     const std::int32_t id = paletteId(title);
     auto found = palettes.find(id);
     if (found == palettes.end()) {
-        auto palette = std::make_unique<ArcPalette>(id, title, buttons);
+        auto palette = std::make_unique<ArcPalette>(id, title, buttons, resizable);
         arc::check(ACAPI_RegisterModelessWindow(
             id, paletteControl,
             API_PalEnabled_FloorPlan | API_PalEnabled_Section | API_PalEnabled_Elevation |
@@ -545,7 +708,10 @@ std::int32_t arc_dialogs_palette(rust::Str title, rust::Slice<const rust::String
         ACAPI_KeepInMemory(true);
     } else if (!found->second->hasButtons(buttons)) {
         throw std::runtime_error("a palette with this title already has other buttons");
+    } else if (found->second->resizable != resizable) {
+        throw std::runtime_error("a palette with this title was already created with another size behaviour");
     }
+    found->second->DisableDock(dockable ? DG_DOCK_NONE : DG_DOCK_ALL);
     found->second->suspended = false;
     found->second->Show();
     return id;
@@ -557,6 +723,21 @@ void arc_dialogs_hide(rust::Str title) {
         found->second->suspended = false;
         found->second->Hide();
     }
+}
+
+void arc_dialogs_dock(rust::Str title, bool docked) {
+    const auto found = palettes.find(paletteId(title));
+    if (found == palettes.end())
+        throw std::runtime_error("no palette with this title has been shown");
+    if (docked)
+        found->second->Dock();
+    else
+        found->second->UnDock();
+}
+
+bool arc_dialogs_is_docked(rust::Str title) {
+    const auto found = palettes.find(paletteId(title));
+    return found != palettes.end() && found->second->IsDocked();
 }
 
 void arc_dialogs_close_all() {

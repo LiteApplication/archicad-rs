@@ -135,6 +135,7 @@ pub(crate) mod ffi {
         fn arc_create_mesh(
             points: &[f64],
             ends: &[i32],
+            arcs: &[f64],
             heights: &[f64],
             level: f64,
             story: f64,
@@ -175,6 +176,63 @@ pub(crate) mod ffi {
         ) -> Result<ArcGuid>;
         fn arc_create_dimension(
             points: &[f64],
+            x: f64,
+            y: f64,
+            dx: f64,
+            dy: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_revolved_shell(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            x: f64,
+            y: f64,
+            start: f64,
+            sweep: f64,
+            level: f64,
+            thickness: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_ruled_shell(
+            points1: &[f64],
+            ends1: &[i32],
+            arcs1: &[f64],
+            points2: &[f64],
+            ends2: &[i32],
+            arcs2: &[f64],
+            x1: f64,
+            y1: f64,
+            x2: f64,
+            y2: f64,
+            level: f64,
+            thickness: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_curtain_wall(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            height: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_stair(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_railing(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_wall_dimension(wall: &ArcGuid, x: f64, y: f64, story: f64)
+        -> Result<ArcGuid>;
+        fn arc_create_object_dimension(
+            elements: &[ArcGuid],
+            nearby: &[f64],
             x: f64,
             y: f64,
             dx: f64,

@@ -238,6 +238,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-integration"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
 name = "example-menu"
 version = "0.1.0"
 dependencies = [

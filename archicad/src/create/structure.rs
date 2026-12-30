@@ -188,6 +188,8 @@ pub struct Mesh {
     pub outline: Vec<(f64, f64, f64)>,
     /// Openings, given the same way.
     pub holes: Vec<Vec<(f64, f64, f64)>>,
+    /// Edges of the `outline` and `holes` that are arcs. The corners keep their heights.
+    pub curves: Vec<CurvedEdge>,
     /// Height of the mesh's base plane above the story.
     pub level: Option<f64>,
     /// Story index; the current story when `None`.
@@ -198,10 +200,12 @@ impl Mesh {
     /// Adds the mesh to the model.
     #[cfg_attr(not(archicad_native), allow(unused_variables))]
     pub fn create(&self) -> Result<Guid> {
-        let (shape, heights) = polygon::closed_with_heights(&self.outline, &self.holes)?;
+        let (shape, heights) =
+            polygon::closed_with_heights(&self.outline, &self.holes, &self.curves)?;
         native!(native::ffi::arc_create_mesh(
             &shape.coords,
             &shape.ends,
+            &shape.arcs,
             &heights,
             super::number(self.level),
             super::story(self.story),

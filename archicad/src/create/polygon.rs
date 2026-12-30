@@ -185,12 +185,14 @@ pub(super) fn closed(
 pub(super) fn closed_with_heights(
     outline: &[(f64, f64, f64)],
     holes: &[Vec<(f64, f64, f64)>],
+    curves: &[CurvedEdge],
 ) -> Result<(Shape, Vec<f64>)> {
+    check_contours(curves, holes.len() + 1)?;
     let mut shape = Shape::default();
     let mut heights = Vec::new();
-    shape.push_closed(&mut heights, outline.to_vec(), &[], 0)?;
+    shape.push_closed(&mut heights, outline.to_vec(), curves, 0)?;
     for (i, hole) in holes.iter().enumerate() {
-        shape.push_closed(&mut heights, hole.clone(), &[], i + 1)?;
+        shape.push_closed(&mut heights, hole.clone(), curves, i + 1)?;
     }
     Ok((shape, heights))
 }
@@ -244,6 +246,16 @@ mod tests {
         let shape = closed(&[(0.0, 0.0), (2.0, 0.0)], &[], &curves).unwrap();
         assert_eq!(shape.ends, [3]);
         assert_eq!(shape.arcs, [1.0, 2.0, PI, 2.0, 3.0, PI]);
+    }
+
+    #[test]
+    fn heights_stay_with_their_corners_when_turned() {
+        // Clockwise, so it is turned around.
+        let outline = [(0.0, 0.0, 1.0), (0.0, 1.0, 2.0), (1.0, 1.0, 3.0)];
+        let (shape, heights) =
+            closed_with_heights(&outline, &[], &[CurvedEdge::new(0, 0.5)]).unwrap();
+        assert_eq!(heights, [3.0, 2.0, 1.0, 3.0]);
+        assert_eq!(shape.arcs, [2.0, 3.0, -0.5]);
     }
 
     #[test]

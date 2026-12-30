@@ -26,11 +26,14 @@ impl Line {
     }
 }
 
-/// Connected straight segments, as one element.
+/// Connected straight segments and arcs, as one element.
 #[derive(Debug, Clone, Default)]
 pub struct Polyline {
     /// At least two. Repeat the first at the end to close it.
     pub points: Vec<(f64, f64)>,
+    /// Edges that are arcs instead of straight; their `contour` is 0. Edge `n` runs from
+    /// point `n` to point `n + 1`.
+    pub curves: Vec<CurvedEdge>,
     /// Story index; the current story when `None`.
     pub story: Option<i16>,
 }
@@ -39,7 +42,7 @@ impl Polyline {
     /// Draws the polyline.
     #[cfg_attr(not(archicad_native), allow(unused_variables))]
     pub fn create(&self) -> Result<Guid> {
-        let shape = polygon::open(&self.points, &[])?;
+        let shape = polygon::open(&self.points, &self.curves)?;
         native!(native::ffi::arc_create_polyline(
             &shape.coords,
             &shape.ends,

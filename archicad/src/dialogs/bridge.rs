@@ -3,7 +3,7 @@ use super::{ArcHandler, Control, Field, arc_dialogs_click};
 #[cxx::bridge]
 pub(super) mod ffi {
     /// One line of a dialog. `kind`: 0 note, 1 text, 2 number, 3 checkbox, 4 pop-up,
-    /// 5 radio group, 6 list, 7 multiple selection list.
+    /// 5 radio group, 6 list, 7 multiple selection list, 8 start of a tab, 9 tree.
     #[derive(Default)]
     struct ArcField {
         kind: u8,
@@ -13,9 +13,14 @@ pub(super) mod ffi {
         checked: bool,
         /// Pop-up and radio group.
         selected: u32,
-        /// Lists.
+        /// Lists and trees.
         selection: Vec<u32>,
+        /// For a table, its cells row by row.
         options: Vec<String>,
+        /// Column titles of a table; empty for a plain list.
+        columns: Vec<String>,
+        /// The depth of each item of a tree.
+        depths: Vec<u32>,
         enabled: bool,
         /// To be written into the controls.
         dirty: bool,
@@ -41,8 +46,15 @@ pub(super) mod ffi {
             watch: bool,
         ) -> Result<i32>;
         /// Creates or shows a palette and returns its id.
-        fn arc_dialogs_palette(title: &str, buttons: &[String]) -> Result<i32>;
+        fn arc_dialogs_palette(
+            title: &str,
+            buttons: &[String],
+            resizable: bool,
+            dockable: bool,
+        ) -> Result<i32>;
         fn arc_dialogs_hide(title: &str) -> Result<()>;
+        fn arc_dialogs_dock(title: &str, docked: bool) -> Result<()>;
+        fn arc_dialogs_is_docked(title: &str) -> Result<bool>;
         fn arc_dialogs_close_all() -> Result<()>;
     }
 }
@@ -51,9 +63,15 @@ pub(super) fn encode(field: &Field) -> ffi::ArcField {
     let mut out = ffi::ArcField::default();
     match field {
         Field::Note(text) => out.label.clone_from(text),
+        Field::Tab(name) => {
+            out.kind = 8;
+            out.label.clone_from(name);
+        }
         Field::Input(input) => {
             out.label.clone_from(&input.label);
             out.options.clone_from(&input.options);
+            out.columns.clone_from(&input.columns);
+            out.depths = input.depths.iter().map(|&depth| depth as u32).collect();
             out.enabled = input.enabled;
             match &input.control {
                 Control::Text(text) => {
@@ -84,6 +102,10 @@ pub(super) fn encode(field: &Field) -> ffi::ArcField {
                     out.kind = 7;
                     out.selection = rows.iter().map(|&row| row as u32).collect();
                 }
+                Control::Tree(rows) => {
+                    out.kind = 9;
+                    out.selection = rows.iter().map(|&row| row as u32).collect();
+                }
             }
         }
     }
@@ -105,7 +127,9 @@ pub(super) fn decode(fields: &mut [Field], from: &[ffi::ArcField]) -> bool {
             Control::PopUp(index) | Control::Radio(index) if *index != from.selected as usize => {
                 *index = from.selected as usize;
             }
-            Control::List(old) | Control::MultiList(old) if !old.iter().copied().eq(rows()) => {
+            Control::List(old) | Control::MultiList(old) | Control::Tree(old)
+                if !old.iter().copied().eq(rows()) =>
+            {
                 *old = rows().collect();
             }
             _ => continue,

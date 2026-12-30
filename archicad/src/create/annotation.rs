@@ -72,7 +72,8 @@ fn leader(
 
 /// A linear dimension between points, in the Dimension tool's style.
 ///
-/// It is a static dimension: it does not follow the elements it was measured on.
+/// It is a static dimension: it does not follow the elements it was measured on. For
+/// ones that do, see [`WallThicknessDimension`] and [`ObjectDimension`].
 ///
 /// ```no_run
 /// use archicad::{create, undoable};
@@ -150,6 +151,107 @@ impl LinearDimension {
             })
             .collect();
         Ok(((dx, dy), flat))
+    }
+}
+
+/// A dimension across a straight wall that follows the wall's thickness and position.
+///
+/// ```no_run
+/// use archicad::{Wall, WallThicknessDimension, create, undoable};
+///
+/// fn measured_wall() -> archicad::Result<()> {
+///     undoable!("Measured wall", {
+///         let wall = create!(Wall { to: (5.0, 0.0) })?;
+///         create!(WallThicknessDimension { wall: wall, through: (2.5, 0.0) })?;
+///     })
+/// }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct WallThicknessDimension {
+    /// A straight wall; curved and polygonal ones are refused.
+    pub wall: Guid,
+    /// A point the dimension line, which is square to the wall, goes through.
+    pub through: (f64, f64),
+    /// Story index; the current story when `None`.
+    pub story: Option<i16>,
+}
+
+impl WallThicknessDimension {
+    /// Places the dimension.
+    pub fn create(&self) -> Result<Guid> {
+        native!(native::ffi::arc_create_wall_dimension(
+            &self.wall,
+            self.through.0,
+            self.through.1,
+            super::story(self.story),
+        ))
+    }
+}
+
+/// A dimension between hotspots of placed library objects and lamps, which follows them
+/// when they are moved or stretched.
+///
+/// ```no_run
+/// use archicad::{Object, ObjectDimension, create, undoable};
+///
+/// fn distance() -> archicad::Result<()> {
+///     undoable!("Two objects", {
+///         let first = create!(Object { at: (0.0, 0.0) })?;
+///         let second = create!(Object { at: (3.0, 0.0) })?;
+///         create!(ObjectDimension {
+///             points: [(first, (0.0, 0.0)), (second, (3.0, 0.0))],
+///             through: (0.0, -1.0)
+///         })?;
+///     })
+/// }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct ObjectDimension {
+    /// At least two objects or lamps, each with a position: the element's hotspot nearest
+    /// to it is measured.
+    pub points: Vec<(Guid, (f64, f64))>,
+    /// A point the dimension line goes through.
+    pub through: (f64, f64),
+    /// Direction of the dimension line in radians from the x axis. From the first position
+    /// to the last when `None`.
+    pub angle: Option<f64>,
+    /// Story index; the current story when `None`.
+    pub story: Option<i16>,
+}
+
+impl ObjectDimension {
+    /// Places the dimension.
+    #[cfg_attr(not(archicad_native), allow(unused_variables))]
+    pub fn create(&self) -> Result<Guid> {
+        let error = |message: &str| Err(Error::Other(message.into()));
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
+            return error("a dimension needs at least two points");
+        };
+        if self.points.len() < 2 {
+            return error("a dimension needs at least two points");
+        }
+        let (dx, dy) = match self.angle {
+            Some(angle) => (angle.cos(), angle.sin()),
+            None => {
+                let (x, y) = (last.1.0 - first.1.0, last.1.1 - first.1.1);
+                let length = x.hypot(y);
+                (x / length, y / length)
+            }
+        };
+        if !(dx.is_finite() && dy.is_finite()) {
+            return error("the dimension has no direction; set its angle");
+        }
+        let elements: Vec<Guid> = self.points.iter().map(|p| p.0).collect();
+        let near: Vec<f64> = self.points.iter().flat_map(|p| [p.1.0, p.1.1]).collect();
+        native!(native::ffi::arc_create_object_dimension(
+            &elements,
+            &near,
+            self.through.0,
+            self.through.1,
+            dx,
+            dy,
+            super::story(self.story),
+        ))
     }
 }
 

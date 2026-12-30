@@ -11,11 +11,12 @@ archicad.workspace = true
 
 [package.metadata.archicad]
 name = "Dialogs Example"
-description = "A modal dialog with input fields and a palette with buttons"
+description = "Modal dialogs with tabs, tables and trees, and a dockable palette"
 # Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
 developer-id = 1
 local-id = 23
 menu = [
     { id = "dialog", label = "Create a wall..." },
+    { id = "tabs", label = "Tabs, tables and trees..." },
     { id = "palette", label = "Show the palette" },
 ]

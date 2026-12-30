@@ -11,7 +11,7 @@ archicad.workspace = true
 
 [package.metadata.archicad]
 name = "New Elements Example"
-description = "Slabs, roofs, openings, beams, zones, meshes, shells, annotation and 2D elements"
+description = "Slabs, roofs, openings, beams, zones, meshes, shells, curtain walls, stairs, railings, annotation and 2D elements"
 # Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
 developer-id = 1
 local-id = 24
@@ -23,4 +23,7 @@ menu = [
     { id = "terrain", label = "Create a terrain..." },
     { id = "vault", label = "Create a vault..." },
     { id = "annotate", label = "Dimension and label..." },
+    { id = "shells", label = "Create a dome and a canopy..." },
+    { id = "assemblies", label = "Curtain wall, stair and railing..." },
+    { id = "measure", label = "Associative dimensions..." },
 ]

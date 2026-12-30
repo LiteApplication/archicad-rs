@@ -7,14 +7,16 @@
 //!
 //! | | Types |
 //! |---|---|
-//! | Structure | [`Wall`], [`Column`], [`Beam`], [`Slab`], [`Roof`], [`Shell`], [`Mesh`], [`Zone`] |
+//! | Structure | [`Wall`], [`Column`], [`Beam`], [`Slab`], [`Roof`], [`Mesh`], [`Zone`] |
+//! | Shells | [`Shell`] (extruded), [`RevolvedShell`], [`RuledShell`] |
+//! | Facades and circulation | [`CurtainWall`], [`Stair`], [`Railing`] |
 //! | In a wall or roof | [`Window`], [`Door`], [`Skylight`] |
 //! | Libraries | [`Object`] |
 //! | 2D | [`Line`], [`Polyline`], [`Arc`], [`Circle`], [`Fill`], [`Text`] |
-//! | Annotation | [`Label`], [`LinearDimension`] |
+//! | Annotation | [`Label`], [`LinearDimension`], [`WallThicknessDimension`], [`ObjectDimension`] |
 //!
-//! Outlines of slabs, roofs, zones and fills can have holes, and their edges can be arcs
-//! (see [`CurvedEdge`]).
+//! Outlines of slabs, roofs, zones, meshes and fills can have holes. Their edges, and
+//! those of polylines, profiles and reference lines, can be arcs (see [`CurvedEdge`]).
 //!
 //! Archicad add-ons cannot define new element types. For something of your own, build it
 //! from these and mark the parts with [`composite`].
@@ -36,16 +38,20 @@ use crate::native;
 use crate::{Error, Guid, Result};
 
 mod annotation;
+mod assembly;
 pub mod composite;
 mod drafting;
 mod opening;
 mod polygon;
+mod shells;
 mod structure;
 
-pub use annotation::{Label, LinearDimension};
+pub use annotation::{Label, LinearDimension, ObjectDimension, WallThicknessDimension};
+pub use assembly::{CurtainWall, Railing, Stair};
 pub use drafting::{Arc, Circle, Fill, Line, Polyline, Text};
 pub use opening::{Door, Skylight, Window};
 pub use polygon::CurvedEdge;
+pub use shells::{RevolvedShell, RuledShell};
 pub use structure::{Beam, Mesh, Roof, Shell, Slab, Zone};
 
 /// A straight wall.

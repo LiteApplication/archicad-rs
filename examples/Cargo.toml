@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["hello", "menu", "popup", "create", "element", "input", "project", "properties", "events", "commands", "body", "preferences", "elements_new", "custom_element", "dialogs", "callbacks"]
+members = ["hello", "menu", "popup", "create", "element", "input", "project", "properties", "events", "commands", "body", "preferences", "elements_new", "custom_element", "dialogs", "callbacks", "integration"]
 
 [workspace.dependencies]
 # In your own add-on: archicad = { version = "0.4", features = ["v30"] } for Archicad 30.

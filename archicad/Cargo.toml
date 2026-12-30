@@ -10,14 +10,15 @@ categories = ["api-bindings"]
 description = "Write native Archicad add-ons in Rust, without unsafe code"
 links = "archicad_addon_shim"
 
-# One per Archicad version, and exactly one must be enabled.
+# One per Archicad version, and exactly one must be enabled. They bring in `cxx`, which only
+# DevKit builds use, so that documentation builds compile no C++.
 [features]
-v25 = []
-v26 = []
-v27 = []
-v28 = []
-v29 = []
-v30 = []
+v25 = ["dep:cxx"]
+v26 = ["dep:cxx"]
+v27 = ["dep:cxx"]
+v28 = ["dep:cxx"]
+v29 = ["dep:cxx"]
+v30 = ["dep:cxx"]
 
 # The DevKit each version was verified against. `cargo build-extension-*` downloads it.
 # Maintained by scripts/release.py.
@@ -46,10 +47,12 @@ win = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/30.30
 mac = "https://github.com/GRAPHISOFT/archicad-api-devkit/releases/download/30.3000/API.Development.Kit.MAC.30.3000.zip"
 
 [package.metadata.docs.rs]
-features = ["v30"]
+# The platforms Archicad runs on. Without a list, docs.rs may show Linux only.
+default-target = "x86_64-pc-windows-msvc"
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 [dependencies]
-cxx = "1.0"
+cxx = { version = "1.0", optional = true }
 
 [build-dependencies]
 archicad-codegen.workspace = true

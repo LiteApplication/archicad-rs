@@ -8,6 +8,7 @@ pub struct Guid {
 }
 
 // SAFETY: `Guid` is repr(C) and matches `struct ArcGuid` in cpp/common.h byte for byte.
+#[cfg(archicad_native)]
 unsafe impl cxx::ExternType for Guid {
     type Id = cxx::type_id!("ArcGuid");
     type Kind = cxx::kind::Trivial;

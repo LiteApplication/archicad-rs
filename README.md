@@ -12,9 +12,8 @@ version.
 
 The library has its own version; your Archicad version is a feature. Enable exactly one:
 
-```toml
-[dependencies]
-archicad = { version = "0.4", features = ["v30"] }
+```sh
+cargo add archicad --features v30
 ```
 
 | Feature | Archicad | DevKit | Generated functions | Skipped |
@@ -99,15 +98,18 @@ and register it with `addon!`.
 
 ## Creating elements
 
-Walls, columns, beams, slabs, roofs, shells (extruded), meshes, zones, windows, doors, skylights,
-library objects, 2D lines, polylines, arcs, circles, fills and texts, labels and linear dimensions. Call them inside `undoable`; anything you leave out comes
+Walls, columns, beams, slabs, roofs, meshes, zones, extruded, revolved and ruled shells, curtain
+walls, stairs, railings, windows, doors, skylights, library objects, 2D lines, polylines, arcs,
+circles, fills and texts, labels and dimensions, including ones that follow a wall's thickness or
+library objects. Call them inside `undoable`; anything you leave out comes
 from the tool's settings.
 
 ```rust
 create!(Slab { outline: vec![(0.0, 0.0), (5.0, 0.0), (5.0, 4.0)], thickness: 0.25 })?;
 ```
 
-Outlines of slabs, roofs, zones and fills can have holes, and any edge can be an arc:
+Outlines of slabs, roofs, zones, meshes and fills can have holes. Their edges, and those of polylines,
+can be arcs:
 
 ```rust
 create!(Slab {
@@ -137,8 +139,17 @@ Palette::new("Tools")
 
 Dialogs have text and number fields, checkboxes, pop-ups, radio groups and single or multiple
 selection lists. `on_change` lets a dialog react to input, for instance to grey out a field.
+Dialogs can also hold tables with column headers and trees, and be split into tabs. Palettes can be
+docked.
 A cancelled dialog returns `None`. A palette stays open while you work; wrap model changes made from
 its buttons in `undoable`.
+
+## Files, visibility and settings dialogs
+
+`archicad::integration` adds your file formats to Archicad's Open, Merge and Save dialogs, decides
+which properties and classifications are shown, and tells you when a tool's settings dialog opens.
+Declare what you use under `[package.metadata.archicad]`: `file-types`, `property-visibility`,
+`classification-visibility` and `settings-dialogs` (`examples/integration`).
 
 ## JSON commands
 
@@ -204,6 +215,7 @@ are queued and delivered after it returns.
 | `examples/commands` | Offering and calling JSON commands |
 | `examples/preferences` | Keeping settings between sessions |
 | `examples/callbacks` | Add-on objects, listing attributes, shape primitives |
+| `examples/integration` | A file format, hidden properties, settings dialog notifications |
 | `examples/hello` | The generated `archicad::api` |
 
 | module | for |
@@ -217,6 +229,7 @@ are queued and delivered after it returns.
 | `archicad::element` | reading, moving, resizing and selecting existing elements |
 | `archicad::events` | notifications and custom windows |
 | `archicad::input` | letting the user click points and elements, with previews |
+| `archicad::integration` | file formats, visibility of properties and classifications, settings dialogs |
 | `archicad::preferences` | settings kept between sessions |
 | `archicad::project` | stories and layers |
 | `archicad::properties` | built-in and user-defined properties |
@@ -252,11 +265,10 @@ How C++ types appear in `archicad::api`:
 Only the cases whose encoding, length and ownership are known are wrapped.
 
 **Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct
-fields of those kinds (including file paths); docked palettes, list columns, tabs, trees and other
-dialog controls beyond those above; creating stairs, railings, curtain walls, morphs other than from a
-`Body`, revolved and ruled shells and associative dimensions; arcs in meshes and polylines; pet palettes (they need icon resources); and the
-handlers for file types, settings pages, property and classification visibility, publishing and data
-conversion. `coverage.txt` in the build output lists every function the generator skipped (137 on
+fields of those kinds (including file paths); tree checkboxes, icons, column sorting and other dialog
+features beyond those above; creating morphs other than from a `Body`, and associative dimensions
+other than wall thickness and library objects; pet palettes (they need icon resources); custom
+settings pages; and the handlers for publishing and data conversion. `coverage.txt` in the build output lists every function the generator skipped (137 on
 30.3000) and why, including ones that the hand-written modules above wrap. To add one, write it in
 C++ under `archicad/cpp` and declare it in the matching bridge.
 

@@ -11,6 +11,118 @@ pub struct MenuItem {
     pub label: String,
 }
 
+/// A file format the add-on offers in Archicad's file dialogs.
+#[derive(Debug, PartialEq)]
+pub struct FileType {
+    pub id: String,
+    pub label: String,
+    pub extension: String,
+    /// The DevKit's `API_IOMethod` flags.
+    pub methods: u16,
+}
+
+/// What the add-on takes part in, which Archicad asks before loading it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Integration {
+    pub property_visibility: bool,
+    pub classification_visibility: bool,
+    pub settings_dialogs: Vec<String>,
+    pub file_types: Vec<FileType>,
+}
+
+/// Names of `methods`, in the order of their flag bits.
+const FILE_METHODS: [&str; 7] = [
+    "open",
+    "merge",
+    "open-library-part",
+    "save",
+    "save-3d",
+    "save-fly-through",
+    "import-drawing",
+];
+
+/// The tools cpp/integration.cpp of `archicad` knows.
+const SETTINGS_TOOLS: [&str; 17] = [
+    "wall",
+    "column",
+    "beam",
+    "window",
+    "door",
+    "object",
+    "lamp",
+    "slab",
+    "roof",
+    "mesh",
+    "zone",
+    "curtain-wall",
+    "shell",
+    "skylight",
+    "morph",
+    "stair",
+    "railing",
+];
+
+fn integration(config: &Value) -> Result<Integration> {
+    let flag = |key: &str| match &config[key] {
+        Value::Null => Ok(false),
+        value => value
+            .as_bool()
+            .ok_or(format!("`{key}` is `true` or `false`")),
+    };
+    let mut settings_dialogs = Vec::new();
+    for tool in config["settings-dialogs"].as_array().into_iter().flatten() {
+        match tool.as_str() {
+            Some(name) if SETTINGS_TOOLS.contains(&name) => settings_dialogs.push(name.to_owned()),
+            _ => {
+                return Err(format!(
+                    "unknown tool {tool} in `settings-dialogs`; use one of: {}",
+                    SETTINGS_TOOLS.join(", ")
+                ));
+            }
+        }
+    }
+    let mut file_types: Vec<FileType> = Vec::new();
+    for item in config["file-types"].as_array().into_iter().flatten() {
+        let text = |key: &str| {
+            item[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or(format!("every file type needs an `{key}`"))
+        };
+        let mut methods = 0;
+        for method in item["methods"].as_array().into_iter().flatten() {
+            let bit = FILE_METHODS
+                .iter()
+                .position(|name| method.as_str() == Some(name))
+                .ok_or(format!(
+                    "unknown file type method {method}; use one of: {}",
+                    FILE_METHODS.join(", ")
+                ))?;
+            methods |= 1 << bit;
+        }
+        if methods == 0 {
+            return Err("every file type needs `methods`, such as [\"save\"]".into());
+        }
+        let file_type = FileType {
+            id: text("id")?,
+            label: text("label")?,
+            extension: text("extension")?,
+            methods,
+        };
+        if file_types.iter().any(|other| other.id == file_type.id) {
+            return Err(format!("two file types have the id \"{}\"", file_type.id));
+        }
+        file_types.push(file_type);
+    }
+    Ok(Integration {
+        property_visibility: flag("property-visibility")?,
+        classification_visibility: flag("classification-visibility")?,
+        settings_dialogs,
+        file_types,
+    })
+}
+
 pub struct Project {
     pub manifest: PathBuf,
     pub target_dir: PathBuf,
@@ -22,6 +134,7 @@ pub struct Project {
     pub developer_id: u32,
     pub local_id: u32,
     pub menu: Vec<MenuItem>,
+    pub integration: Integration,
     /// Menu bar entry that holds the add-on's submenu. Add-ons giving the same title share it.
     pub menu_title: String,
     /// Archicad version, from the `v<N>` feature of the `archicad` dependency.
@@ -124,6 +237,7 @@ impl Project {
             developer_id: id("developer-id")?,
             local_id: id("local-id")?,
             menu,
+            integration: integration(config)?,
             menu_title: text(&config["menu-title"]).unwrap_or_else(|| "Extensions".into()),
             archicad: major,
             devkit_win: text(&devkit["win"])
@@ -159,6 +273,21 @@ fn archicad_version<'a>(features: impl Iterator<Item = &'a str>) -> Result<u32> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_is_read() {
+        let config = serde_json::json!({
+            "property-visibility": true,
+            "settings-dialogs": ["wall"],
+            "file-types": [
+                { "id": "a", "label": "A", "extension": "a", "methods": ["open", "save"] },
+            ],
+        });
+        let found = integration(&config).unwrap();
+        assert!(found.property_visibility && !found.classification_visibility);
+        assert_eq!(found.file_types[0].methods, 0x9);
+        assert!(integration(&serde_json::json!({ "settings-dialogs": ["sofa"] })).is_err());
+    }
 
     #[test]
     fn exactly_one_version_feature() {

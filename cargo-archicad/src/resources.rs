@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::project::Project;
+use crate::project::{Integration, Project};
 use crate::{Result, output, run};
 
 /// Enable flags for a menu item, as in Graphisoft's add-on template.
@@ -43,7 +43,35 @@ fn grc(project: &Project) -> Result<String> {
         }
         out.push_str("}\n");
     }
+    out.push_str("\n'STR#' 32510 \"Integration\" {\n");
+    for string in integration_strings(&project.integration) {
+        out.push_str(&format!("  {}\n", grc_string(&string)?));
+    }
+    out.push_str("}\n");
     Ok(out)
+}
+
+/// The layout cpp/integration.cpp of `archicad` reads: visibility flags, settings tools, the number
+/// of file types, then the id, label, extension and dialogs of each.
+fn integration_strings(integration: &Integration) -> Vec<String> {
+    let visibility = u8::from(integration.property_visibility)
+        | u8::from(integration.classification_visibility) << 1;
+    let tools = integration.settings_dialogs.join(" ");
+    let mut strings = vec![
+        visibility.to_string(),
+        // ResConv need not cope with an empty string.
+        if tools.is_empty() { "-".into() } else { tools },
+        integration.file_types.len().to_string(),
+    ];
+    for file_type in &integration.file_types {
+        strings.extend([
+            file_type.id.clone(),
+            file_type.label.clone(),
+            file_type.extension.clone(),
+            file_type.methods.to_string(),
+        ]);
+    }
+    strings
 }
 
 /// ResConv writes numbers as `0L + 1`, which llvm-rc cannot parse.

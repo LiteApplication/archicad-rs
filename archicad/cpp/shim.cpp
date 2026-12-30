@@ -1,5 +1,6 @@
 // Entry points Archicad calls, plus the few helpers that are not worth generating.
 #include "cpp/shim.h"
+#include "cpp/integration.h"
 #include "archicad/src/native.rs.h"
 
 #include "CH.hpp"
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace {
 constexpr short kInfoStrings = 32000;
@@ -172,6 +174,36 @@ void markerParameters(API_Element &element, API_ElementMemo &memo) {
     }
 }
 
+// The tool's note and witness line settings, for one point of a dimension.
+void dimensionPoint(API_DimElem &item, const API_DimensionType &dimension) {
+    item.note = dimension.defNote;
+    item.note.contentUStr = nullptr; // each would be freed with the memo
+    item.witnessVal = dimension.defWitnessVal;
+    item.witnessForm = dimension.defWitnessForm;
+#if defined(ServerMainVers_3000)
+    item.witnessExtensionLinePen = dimension.defWitnessExtensionLinePen;
+    item.witnessExtensionLineType = dimension.defWitnessExtensionLineType;
+    item.witnessExtensionGap = dimension.defWitnessExtensionGap;
+    item.witnessExtensionGapSize = dimension.defWitnessExtensionGapSize;
+    item.witnessOverrideExtension = dimension.defWitnessOverrideExtension;
+#endif
+}
+
+// Every edge of a shell profile makes a surface.
+void surfaces(API_ShellShapeData &profile, Int32 nCoords) {
+    drop(profile.bodyFlags);
+    profile.bodyFlags = allocate<bool>(nCoords + 1);
+    for (Int32 i = 1; i <= nCoords; ++i)
+        (*profile.bodyFlags)[i] = true;
+}
+
+// Rows of x, y, z; the columns are the local axes and the origin in the parent's coordinates.
+void frame(API_Tranmat &matrix, const API_Vector3D &x, const API_Vector3D &y, const API_Vector3D &z,
+           const API_Coord3D &origin) {
+    const double values[12] = {x.x, y.x, z.x, origin.x, x.y, y.y, z.y, origin.y, x.z, y.z, z.z, origin.z};
+    std::copy(values, values + 12, matrix.tmx);
+}
+
 API_Elem_Head headerOf(const ArcGuid &guid) {
     API_Elem_Head header = {};
     header.guid = arc::toApi(guid);
@@ -187,8 +219,9 @@ API_AddonType CheckEnvironment(API_EnvirParams *envir) {
 }
 
 GSErrCode RegisterInterface(void) {
-    if (arc_menu_len() == 0)
-        return NoError;
+    const GSErrCode err = arc_integration_register();
+    if (err != NoError || arc_menu_len() == 0)
+        return err;
 #if defined(ServerMainVers_2700)
     return ACAPI_MenuItem_RegisterMenu(kMenuStrings, 0, MenuCode_UserDef, MenuFlag_Default);
 #else
@@ -205,12 +238,15 @@ GSErrCode Initialize(void) {
         err = ACAPI_Install_MenuHandler(kMenuStrings, onMenu);
 #endif
     if (err == NoError)
+        err = arc_integration_install();
+    if (err == NoError)
         arc_on_load();
     return err;
 }
 
 GSErrCode FreeData(void) {
     arc_on_unload();
+    arc_integration_free();
     return NoError;
 }
 
@@ -439,11 +475,12 @@ ArcGuid arc_create_opening(bool door, const ArcGuid &wall, rust::Str name, doubl
 }
 
 ArcGuid arc_create_mesh(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                        rust::Slice<const double> heights, double level, double story) {
+                        rust::Slice<const double> arcs, rust::Slice<const double> heights, double level,
+                        double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_MeshID, nullptr);
-    element.mesh.poly = path(points, ends, {}, memo.data.coords, memo.data.pends, memo.data.parcs);
+    element.mesh.poly = path(points, ends, arcs, memo.data.coords, memo.data.pends, memo.data.parcs);
     drop(memo.data.meshPolyZ);
     memo.data.meshPolyZ = allocate<double>(heights.size() + 1);
     for (std::size_t i = 0; i < heights.size(); ++i)
@@ -464,10 +501,7 @@ ArcGuid arc_create_shell(rust::Slice<const double> points, rust::Slice<const std
     API_ExtrudedShellData &shell = element.shell.u.extrudedShell;
     API_ShellShapeData &profile = memo.data.shellShapes[0];
     shell.shellShape = path(points, ends, arcs, profile.coords, profile.pends, profile.parcs);
-    // Every edge of the profile makes a surface.
-    profile.bodyFlags = allocate<bool>(shell.shellShape.nCoords + 1);
-    for (Int32 i = 1; i <= shell.shellShape.nCoords; ++i)
-        (*profile.bodyFlags)[i] = true;
+    surfaces(profile, shell.shellShape.nCoords);
     shell.begC.x = x1;
     shell.begC.y = y1;
     shell.extrusionVector.x = x2 - x1;
@@ -555,19 +589,203 @@ ArcGuid arc_create_dimension(rust::Slice<const double> points, double x, double 
     for (std::size_t i = 0; i < count; ++i) {
         API_DimElem &item = (*memo.data.dimElems)[i];
         item.base.loc = {points[4 * i], points[4 * i + 1]};
-        item.note = dimension.defNote;
-        item.note.contentUStr = nullptr; // each would be freed with the memo
-        item.witnessVal = dimension.defWitnessVal;
-        item.witnessForm = dimension.defWitnessForm;
-#if defined(ServerMainVers_3000)
-        item.witnessExtensionLinePen = dimension.defWitnessExtensionLinePen;
-        item.witnessExtensionLineType = dimension.defWitnessExtensionLineType;
-        item.witnessExtensionGap = dimension.defWitnessExtensionGap;
-        item.witnessExtensionGapSize = dimension.defWitnessExtensionGapSize;
-        item.witnessOverrideExtension = dimension.defWitnessOverrideExtension;
-#endif
+        dimensionPoint(item, dimension);
         item.fixedPos = true;
         item.pos = {points[4 * i + 2], points[4 * i + 3]};
+    }
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_revolved_shell(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                                  rust::Slice<const double> arcs, double x, double y, double start, double sweep,
+                                  double level, double thickness, double story) {
+    API_Element element = {};
+    Memo memo;
+    element.shell.shellClass = API_RevolvedShellID;
+    toolDefaults(element, API_ShellID, nullptr);
+    API_RevolvedShellData &shell = element.shell.u.revolvedShell;
+    API_ShellShapeData &profile = memo.data.shellShapes[0];
+    shell.shellShape = path(points, ends, arcs, profile.coords, profile.pends, profile.parcs);
+    surfaces(profile, shell.shellShape.nCoords);
+    frame(element.shell.basePlane, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {x, y, 0});
+    // The axis is the local x, pointing up; the profile starts in the direction of the local y.
+    const double c = std::cos(start), s = std::sin(start);
+    frame(shell.axisBase, {0, 0, 1}, {c, s, 0}, {-s, c, 0}, {0, 0, 0});
+    shell.slantAngle = 0;
+    shell.begAngle = 0;
+    set(shell.revolutionAngle, sweep);
+    set(element.shell.shellBase.level, level);
+    set(element.shell.shellBase.thickness, thickness);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_ruled_shell(rust::Slice<const double> points1, rust::Slice<const std::int32_t> ends1,
+                               rust::Slice<const double> arcs1, rust::Slice<const double> points2,
+                               rust::Slice<const std::int32_t> ends2, rust::Slice<const double> arcs2, double x1,
+                               double y1, double x2, double y2, double level, double thickness, double story) {
+    const double dx = x2 - x1, dy = y2 - y1, length = std::hypot(dx, dy);
+    if (!(length > 0))
+        throw std::runtime_error("a shell needs two different points for its profiles");
+    API_Element element = {};
+    Memo memo;
+    element.shell.shellClass = API_RuledShellID;
+    toolDefaults(element, API_ShellID, nullptr);
+    API_RuledShellData &shell = element.shell.u.ruledShell;
+    API_ShellShapeData &first = memo.data.shellShapes[0];
+    API_ShellShapeData &second = memo.data.shellShapes[1];
+    shell.shellShape1 = path(points1, ends1, arcs1, first.coords, first.pends, first.parcs);
+    shell.shellShape2 = path(points2, ends2, arcs2, second.coords, second.pends, second.parcs);
+    surfaces(first, shell.shellShape1.nCoords);
+    surfaces(second, shell.shellShape2.nCoords);
+    frame(element.shell.basePlane, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {x1, y1, 0});
+    // Profile planes stand square to the line from one to the other: across, up.
+    const API_Vector3D across = {dy / length, -dx / length, 0};
+    const API_Vector3D back = {-dx / length, -dy / length, 0};
+    frame(shell.plane1, across, {0, 0, 1}, back, {0, 0, 0});
+    frame(shell.plane2, across, {0, 0, 1}, back, {dx, dy, 0});
+    set(element.shell.shellBase.level, level);
+    set(element.shell.shellBase.thickness, thickness);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                                rust::Slice<const double> arcs, double height, double story) {
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_CurtainWallID, &memo.data);
+    Int32 **unused = nullptr; // a reference line has no contour ends in the memo
+    const API_Polygon line = path(points, ends, arcs, memo.data.coords, unused, memo.data.parcs);
+    drop(unused);
+    element.curtainWall.nSegments = static_cast<UInt32>(line.nCoords - 1);
+    set(element.curtainWall.height, height);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                         rust::Slice<const double> arcs, double story) {
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_StairID, &memo.data);
+    API_StairPolylineData &line = memo.data.stairBaseLine;
+    line.polygon = path(points, ends, arcs, line.coords, line.pends, line.parcs);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_railing(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                           rust::Slice<const double> arcs, double story) {
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_RailingID, &memo.data);
+    Int32 **unused = nullptr;
+    const API_Polygon line = path(points, ends, arcs, memo.data.coords, unused, memo.data.parcs);
+    drop(unused);
+    drop(memo.data.polyZCoords);
+    memo.data.polyZCoords = allocate<double>(line.nCoords + 1); // level: all zero
+    element.railing.nVertices = static_cast<UInt32>(line.nCoords);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_wall_dimension(const ArcGuid &wall, double x, double y, double story) {
+    API_Element owner = {};
+    owner.header.guid = arc::toApi(wall);
+    arc::check(ACAPI_Element_Get(&owner));
+#if defined(ServerMainVers_2600)
+    const bool isWall = owner.header.type.typeID == API_WallID;
+#else
+    const bool isWall = owner.header.typeID == API_WallID;
+#endif
+    if (!isWall || owner.wall.type == APIWtyp_Poly || owner.wall.angle != 0)
+        throw std::runtime_error("only the thickness of a straight wall can be dimensioned");
+    const double dx = owner.wall.endC.x - owner.wall.begC.x, dy = owner.wall.endC.y - owner.wall.begC.y;
+    const double length = std::hypot(dx, dy);
+
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_DimensionID, &memo.data);
+    API_DimensionType &dimension = element.dimension;
+    dimension.defStaticDim = false;
+    dimension.nDimElem = 2;
+    dimension.refC = {x, y};
+    dimension.direction.x = -dy / length;
+    dimension.direction.y = dx / length;
+    drop(memo.data.dimElems);
+    memo.data.dimElems = allocate<API_DimElem>(2);
+    for (Int32 i = 0; i < 2; ++i) {
+        API_DimElem &item = (*memo.data.dimElems)[i];
+#if defined(ServerMainVers_2600)
+        item.base.base.type = API_ElemType(API_WallID);
+#else
+        item.base.base.typeID = API_WallID;
+#endif
+        item.base.base.line = true;
+        item.base.base.inIndex = i == 0 ? 11 : 21; // the two faces
+        item.base.base.guid = owner.header.guid;
+        dimensionPoint(item, dimension);
+    }
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::Slice<const double> nearby, double x,
+                                    double y, double dx, double dy, double story) {
+    struct Point {
+        API_Elem_Head header;
+        Int32 inIndex;
+        API_Coord at;
+        double along;
+    };
+    std::vector<Point> points;
+    for (std::size_t i = 0; i < elements.size(); ++i) {
+        Point point = {};
+        point.header = headerOf(elements[i]);
+#if defined(ServerMainVers_2600)
+        const API_ElemTypeID type = point.header.type.typeID;
+#else
+        const API_ElemTypeID type = point.header.typeID;
+#endif
+        if (type != API_ObjectID && type != API_LampID)
+            throw std::runtime_error("only objects and lamps can be dimensioned this way");
+        GS::Array<API_ElementHotspot> hotspots;
+        arc::check(ACAPI_Element_GetHotspots(point.header.guid, &hotspots));
+        double best = -1;
+        for (const API_ElementHotspot &hotspot : hotspots) {
+            const double distance = std::hypot(hotspot.second.x - nearby[2 * i], hotspot.second.y - nearby[2 * i + 1]);
+            if (best < 0 || distance < best) {
+                best = distance;
+                point.inIndex = hotspot.first.inIndex;
+                point.at = {hotspot.second.x, hotspot.second.y};
+            }
+        }
+        if (best < 0)
+            throw std::runtime_error("the element has no hotspot to dimension");
+        point.along = (point.at.x - x) * dx + (point.at.y - y) * dy;
+        points.push_back(point);
+    }
+    std::sort(points.begin(), points.end(), [](const Point &a, const Point &b) { return a.along < b.along; });
+
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_DimensionID, &memo.data);
+    API_DimensionType &dimension = element.dimension;
+    dimension.defStaticDim = false;
+    dimension.nDimElem = static_cast<Int32>(points.size());
+    dimension.refC = {x, y};
+    dimension.direction.x = dx;
+    dimension.direction.y = dy;
+    drop(memo.data.dimElems);
+    memo.data.dimElems = allocate<API_DimElem>(points.size());
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const Point &point = points[i];
+        API_DimElem &item = (*memo.data.dimElems)[i];
+#if defined(ServerMainVers_2600)
+        item.base.base.type = point.header.type;
+#else
+        item.base.base.typeID = point.header.typeID;
+#endif
+        item.base.base.inIndex = point.inIndex;
+        item.base.base.guid = point.header.guid;
+        item.base.loc = point.at;
+        item.pos = {x + point.along * dx, y + point.along * dy};
+        dimensionPoint(item, dimension);
     }
     return create(element, &memo.data, story);
 }

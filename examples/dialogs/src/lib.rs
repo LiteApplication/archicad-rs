@@ -1,9 +1,11 @@
-//! A modal dialog that asks for the values of a wall, and a palette that stays open.
+//! A modal dialog that asks for the values of a wall, one with tabs, a table and a tree,
+//! and a palette that stays open and can be docked.
 use archicad::dialogs::{self, Dialog, Palette};
 use archicad::{Result, alert, create, undoable};
 
 archicad::menu_addon! {
     "dialog" => ask_and_create,
+    "tabs" => tabbed,
     "palette" => show_palette,
 }
 
@@ -87,6 +89,55 @@ fn ask_and_create() -> Result<()> {
     Ok(())
 }
 
+fn tabbed() -> Result<()> {
+    let items = [
+        (0, "Building"),
+        (1, "Ground floor"),
+        (2, "Kitchen"),
+        (2, "Office"),
+        (1, "First floor"),
+        (0, "Site"),
+    ];
+    let Some(answer) = Dialog::new("Rooms")
+        .note("The field above the tabs is always visible.")
+        .text("Project", "House")
+        .tab("Table")
+        .table(
+            "Room",
+            &["Name", "Area", "Floor"],
+            &[
+                &["Kitchen", "14", "Ground"],
+                &["Office", "9", "Ground"],
+                &["Bedroom", "12", "First"],
+            ],
+            0,
+        )
+        .multi_table(
+            "Export",
+            &["Format", "Extension"],
+            &[&["Text", "txt"], &["Table", "csv"]],
+            &[1],
+        )
+        .tab("Tree")
+        .tree("Place", &items, Some(2))
+        .on_change(|form| {
+            // Exporting is offered only once a room, not a floor, is picked.
+            let room = matches!(form.choice("Place"), Some(2 | 3));
+            form.set_enabled("Export", room)
+        })
+        .show()?
+    else {
+        return Ok(());
+    };
+    let place = answer.choice("Place").map_or("nothing", |i| items[i].1);
+    alert!(
+        "Rooms",
+        "Table row {:?}, tree item {place}, formats {:?}",
+        answer.choice("Room"),
+        answer.selected("Export").unwrap_or_default()
+    )
+}
+
 fn show_palette() -> Result<()> {
     let mut clicks = 0;
     Palette::new(PALETTE)
@@ -99,6 +150,11 @@ fn show_palette() -> Result<()> {
             )
         })
         .button("Create a wall...", ask_and_create)
+        .button("Dock or undock", || {
+            let docked = dialogs::palette_is_docked(PALETTE)?;
+            dialogs::set_palette_docked(PALETTE, !docked)
+        })
         .button("Close", || dialogs::hide_palette(PALETTE))
+        .resizable()
         .show()
 }

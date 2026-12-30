@@ -20,8 +20,39 @@
 //! # }
 //! ```
 //!
-//! Fields can be text, numbers, checkboxes, pop-ups, radio buttons and lists with one or
-//! several selected rows. [`on_change`](Dialog::on_change) lets the dialog react while the
+//! Fields can be text, numbers, checkboxes, pop-ups, radio buttons, lists with one or
+//! several selected rows, [tables](Dialog::table) with column headers and
+//! [trees](Dialog::tree). Long dialogs can be split into [tabs](Dialog::tab):
+//!
+//! ```no_run
+//! # fn main() -> archicad::Result<()> {
+//! use archicad::dialogs::Dialog;
+//!
+//! let answer = Dialog::new("Report")
+//!     .text("Title", "Walls")
+//!     .tab("Rows")
+//!     .table(
+//!         "Wall",
+//!         &["Name", "Height"],
+//!         &[&["W-1", "3.0"], &["W-2", "2.7"]],
+//!         0,
+//!     )
+//!     .tab("Layers")
+//!     .tree(
+//!         "Layer",
+//!         &[(0, "Structure"), (1, "Walls"), (1, "Slabs"), (0, "Annotations")],
+//!         Some(1),
+//!     )
+//!     .show()?;
+//! if let Some(answer) = answer {
+//!     let row = answer.choice("Wall");
+//!     let layer = answer.choice("Layer");
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! [`on_change`](Dialog::on_change) lets the dialog react while the
 //! user types and clicks:
 //!
 //! ```no_run
@@ -60,9 +91,14 @@
 //! # }
 //! ```
 //!
-//! Changes to the model made by a palette button need [`crate::undoable`], as in a menu
+//! Changes to the model made by a palette button need [`undoable()`](crate::undoable()), as in a menu
 //! command. Palettes are identified by their title. They are not reopened automatically
 //! when Archicad restarts.
+//!
+//! The user can dock a palette by dragging it to the edge of the Archicad window, unless
+//! [`dockable(false)`](Palette::dockable) says otherwise. Make it
+//! [`resizable`](Palette::resizable) so that its buttons fill the width of the dock.
+//! [`set_palette_docked`] and [`palette_is_docked`] do the same from code.
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -84,8 +120,8 @@ pub enum Value {
     Number(f64),
     /// A [`Dialog::checkbox`].
     Checked(bool),
-    /// A [`Dialog::choice`], [`Dialog::radio`] or [`Dialog::list`]: the index of the
-    /// selected option, counting from 0.
+    /// A [`Dialog::choice`], [`Dialog::radio`], [`Dialog::list`], [`Dialog::table`] or
+    /// [`Dialog::tree`]: the index of the selected option, row or item, counting from 0.
     Choice(usize),
 }
 
@@ -94,7 +130,7 @@ pub enum Value {
 pub struct Answer {
     button: String,
     values: Vec<(String, Value)>,
-    // The selected rows of the lists. Not a `Value`, to keep that enum unchanged.
+    // The selected rows of the lists, tables and trees. Not a `Value`, to keep that enum unchanged.
     selections: Vec<(String, Vec<usize>)>,
 }
 
@@ -104,8 +140,9 @@ impl Answer {
         &self.button
     }
 
-    /// The value of the field with this label. A [`Dialog::multi_list`] has no [`Value`]
-    /// (use [`selected`](Answer::selected)), nor has a list with nothing selected.
+    /// The value of the field with this label. A [`Dialog::multi_list`] or
+    /// [`Dialog::multi_table`] has no [`Value`] (use [`selected`](Answer::selected)), nor
+    /// has a list, table or tree with nothing selected.
     pub fn get(&self, label: &str) -> Option<&Value> {
         self.values
             .iter()
@@ -137,7 +174,8 @@ impl Answer {
         }
     }
 
-    /// The index of the selected option of a choice, radio group or single selection list.
+    /// The index of the selected option of a choice or radio group, row of a single
+    /// selection list or table, or item of a tree.
     pub fn choice(&self, label: &str) -> Option<usize> {
         match self.get(label) {
             Some(Value::Choice(index)) => Some(*index),
@@ -145,8 +183,7 @@ impl Answer {
         }
     }
 
-    /// The indices of the selected rows of a [`Dialog::list`] or [`Dialog::multi_list`],
-    /// in increasing order.
+    /// The indices of the selected rows of a list, a table or a tree, in increasing order.
     pub fn selected(&self, label: &str) -> Option<&[usize]> {
         self.selections
             .iter()
@@ -165,13 +202,22 @@ enum Control {
     // At most one row.
     List(Vec<usize>),
     MultiList(Vec<usize>),
+    // At most one item.
+    Tree(Vec<usize>),
 }
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 struct Input {
     label: String,
     control: Control,
+    // For a table, its cells row by row.
     options: Vec<String>,
+    // Column titles of a table.
+    columns: Vec<String>,
+    // The depth of each item of a tree.
+    depths: Vec<usize>,
+    // A table's row does not have one cell per column.
+    uneven: bool,
     enabled: bool,
     // Set by a change callback, not yet shown.
     dirty: bool,
@@ -180,13 +226,15 @@ struct Input {
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 enum Field {
     Note(String),
+    // The fields that follow are on a new tab.
+    Tab(String),
     Input(Input),
 }
 
 fn inputs(fields: &[Field]) -> impl Iterator<Item = &Input> {
     fields.iter().filter_map(|field| match field {
         Field::Input(input) => Some(input),
-        Field::Note(_) => None,
+        Field::Note(_) | Field::Tab(_) => None,
     })
 }
 
@@ -197,16 +245,21 @@ impl Input {
             Control::Number(number) => Value::Number(*number),
             Control::Checkbox(checked) => Value::Checked(*checked),
             Control::PopUp(index) | Control::Radio(index) => Value::Choice(*index),
-            Control::List(rows) => Value::Choice(*rows.first()?),
+            Control::List(rows) | Control::Tree(rows) => Value::Choice(*rows.first()?),
             Control::MultiList(_) => return None,
         })
     }
 
     fn rows(&self) -> Option<&[usize]> {
         match &self.control {
-            Control::List(rows) | Control::MultiList(rows) => Some(rows),
+            Control::List(rows) | Control::MultiList(rows) | Control::Tree(rows) => Some(rows),
             _ => None,
         }
+    }
+
+    // How many options, rows or items can be selected from.
+    fn count(&self) -> usize {
+        self.options.len() / self.columns.len().max(1)
     }
 }
 
@@ -224,7 +277,7 @@ impl Form<'_> {
     pub fn changed(&self) -> Option<&str> {
         match self.fields.get(self.changed?)? {
             Field::Input(input) => Some(&input.label),
-            Field::Note(_) => None,
+            Field::Note(_) | Field::Tab(_) => None,
         }
     }
 
@@ -261,7 +314,7 @@ impl Form<'_> {
         }
     }
 
-    /// The index of the selected option of a choice, radio group or single selection list.
+    /// Like [`Answer::choice`].
     pub fn choice(&self, label: &str) -> Option<usize> {
         match self.get(label)? {
             Value::Choice(index) => Some(index),
@@ -269,7 +322,7 @@ impl Form<'_> {
         }
     }
 
-    /// The selected rows of a list.
+    /// The selected rows of a list, a table or a tree.
     pub fn selected(&self, label: &str) -> Option<&[usize]> {
         self.input(label)?.rows()
     }
@@ -324,33 +377,34 @@ impl Form<'_> {
         })
     }
 
-    /// Selects an option of a choice, radio group or single selection list.
+    /// Selects an option of a choice or radio group, a row of a single selection list or
+    /// table, or an item of a tree.
     pub fn set_choice(&mut self, label: &str, index: usize) -> Result<()> {
         self.update(label, |input| {
-            if index >= input.options.len() {
+            if index >= input.count() {
                 return false;
             }
             match &mut input.control {
                 Control::PopUp(old) | Control::Radio(old) => *old = index,
-                Control::List(rows) => *rows = vec![index],
+                Control::List(rows) | Control::Tree(rows) => *rows = vec![index],
                 _ => return false,
             }
             true
         })
     }
 
-    /// Selects exactly these rows of a list; none of them if `rows` is empty. A single
-    /// selection list takes one row at most.
+    /// Selects exactly these rows of a list or table; none of them if `rows` is empty. A
+    /// single selection list, table or tree takes one row at most.
     pub fn set_selected(&mut self, label: &str, rows: &[usize]) -> Result<()> {
         let mut rows = rows.to_vec();
         rows.sort_unstable();
         rows.dedup();
         self.update(label, |input| {
-            if rows.iter().any(|&row| row >= input.options.len()) {
+            if rows.iter().any(|&row| row >= input.count()) {
                 return false;
             }
             match &mut input.control {
-                Control::List(old) if rows.len() <= 1 => *old = rows,
+                Control::List(old) | Control::Tree(old) if rows.len() <= 1 => *old = rows,
                 Control::MultiList(old) => *old = rows,
                 _ => return false,
             }
@@ -493,6 +547,64 @@ impl Dialog {
         self.input(label, Control::MultiList(selected), rows)
     }
 
+    /// Puts the fields added after this on a new tab called `name`, up to the next call.
+    /// Fields added before the first tab stay above the tabs. Labels must still be unique
+    /// in the whole dialog.
+    pub fn tab(mut self, name: &str) -> Self {
+        self.fields.push(Field::Tab(name.to_owned()));
+        self
+    }
+
+    /// A [`list`](Dialog::list) with columns under the headers `columns`. Each row has one
+    /// cell per column; the row at index `selected` is selected initially.
+    pub fn table(self, label: &str, columns: &[&str], rows: &[&[&str]], selected: usize) -> Self {
+        self.columns(label, Control::List(vec![selected]), columns, rows)
+    }
+
+    /// A [`table`](Dialog::table) in which any number of rows can be selected, initially
+    /// those at the indices `selected`. Read them with [`Answer::selected`].
+    pub fn multi_table(
+        self,
+        label: &str,
+        columns: &[&str],
+        rows: &[&[&str]],
+        selected: &[usize],
+    ) -> Self {
+        let mut selected = selected.to_vec();
+        selected.sort_unstable();
+        selected.dedup();
+        self.columns(label, Control::MultiList(selected), columns, rows)
+    }
+
+    /// A tree of which one item can be selected, initially the one at index `selected`.
+    ///
+    /// Each item is given as its depth and its text, parents before their children: an item
+    /// of depth 0 is at the root, one of depth 1 is a child of the last item of depth 0, and
+    /// so on. The index of an item is its position in `items`. All items start expanded.
+    pub fn tree(mut self, label: &str, items: &[(usize, &str)], selected: Option<usize>) -> Self {
+        let texts: Vec<&str> = items.iter().map(|&(_, text)| text).collect();
+        self = self.input(label, Control::Tree(selected.into_iter().collect()), &texts);
+        if let Some(Field::Input(input)) = self.fields.last_mut() {
+            input.depths = items.iter().map(|&(depth, _)| depth).collect();
+        }
+        self
+    }
+
+    fn columns(
+        mut self,
+        label: &str,
+        control: Control,
+        columns: &[&str],
+        rows: &[&[&str]],
+    ) -> Self {
+        self = self.input(label, control, &rows.concat());
+        if let Some(Field::Input(input)) = self.fields.last_mut() {
+            input.columns = columns.iter().map(|&column| column.to_owned()).collect();
+            input.uneven = columns.is_empty() || rows.iter().any(|row| row.len() != columns.len());
+        }
+        self
+    }
+
     /// Runs `on_change` once as the dialog opens, then each time the user changes a field, so
     /// that the dialog can react: see [`Form`]. A text field reports every edit, a number
     /// field reports when its value is entered. Changes made through the [`Form`] do not run it
@@ -519,6 +631,9 @@ impl Dialog {
             label: label.to_owned(),
             control,
             options: options.iter().map(|&option| option.to_owned()).collect(),
+            columns: Vec::new(),
+            depths: Vec::new(),
+            uneven: false,
             enabled: true,
             dirty: false,
         }));
@@ -536,12 +651,27 @@ impl Dialog {
                 return Err(Error::Other(format!("two fields are labelled {label:?}")));
             }
             seen.push(label);
+            if input.uneven {
+                return Err(Error::Other(format!(
+                    "table {label:?} needs columns, and one cell per column in each row"
+                )));
+            }
+            // Each item of a tree is at most one level below the one before it.
+            let mut deepest = 0;
+            for &depth in &input.depths {
+                if depth > deepest {
+                    return Err(Error::Other(format!(
+                        "tree {label:?} has an item without a parent"
+                    )));
+                }
+                deepest = depth + 1;
+            }
             let missing = match &input.control {
                 Control::PopUp(index) | Control::Radio(index) => {
-                    Some(*index).filter(|&i| i >= input.options.len())
+                    Some(*index).filter(|&i| i >= input.count())
                 }
-                Control::List(rows) | Control::MultiList(rows) => {
-                    rows.iter().copied().find(|&i| i >= input.options.len())
+                Control::List(rows) | Control::MultiList(rows) | Control::Tree(rows) => {
+                    rows.iter().copied().find(|&i| i >= input.count())
                 }
                 _ => None,
             };
@@ -613,6 +743,8 @@ pub struct Palette {
     title: String,
     labels: Vec<String>,
     callbacks: Vec<Callback>,
+    resizable: bool,
+    dockable: bool,
 }
 
 impl Palette {
@@ -622,6 +754,8 @@ impl Palette {
             title: title.to_owned(),
             labels: Vec::new(),
             callbacks: Vec::new(),
+            resizable: false,
+            dockable: true,
         }
     }
 
@@ -633,6 +767,20 @@ impl Palette {
         self
     }
 
+    /// Lets the user, and docking, change its width; the buttons follow. A palette cannot
+    /// change this once it has been shown.
+    pub fn resizable(mut self) -> Self {
+        self.resizable = true;
+        self
+    }
+
+    /// Whether the user can dock the palette at the edges of the Archicad window. They can
+    /// unless this says `false`.
+    pub fn dockable(mut self, dockable: bool) -> Self {
+        self.dockable = dockable;
+        self
+    }
+
     /// Opens the palette, or shows it again if it was closed. A palette with the same title
     /// must have the same button labels; its functions are replaced by these.
     pub fn show(self) -> Result<()> {
@@ -641,7 +789,12 @@ impl Palette {
         }
         #[cfg(archicad_native)]
         {
-            let id = bridge::ffi::arc_dialogs_palette(&self.title, &self.labels)?;
+            let id = bridge::ffi::arc_dialogs_palette(
+                &self.title,
+                &self.labels,
+                self.resizable,
+                self.dockable,
+            )?;
             // The old functions are dropped outside the borrow.
             let old = PALETTES.with(|p| p.borrow_mut().insert(id, self.callbacks));
             drop(old);
@@ -657,6 +810,16 @@ impl Palette {
 /// Hides the palette with this title, if it is open.
 pub fn hide_palette(title: &str) -> Result<()> {
     native!(bridge::ffi::arc_dialogs_hide(title))
+}
+
+/// Docks or undocks a palette that has been shown. Where it goes is up to Archicad.
+pub fn set_palette_docked(title: &str, docked: bool) -> Result<()> {
+    native!(bridge::ffi::arc_dialogs_dock(title, docked))
+}
+
+/// Whether the palette with this title is docked. `false` if it has never been shown.
+pub fn palette_is_docked(title: &str) -> Result<bool> {
+    native!(bridge::ffi::arc_dialogs_is_docked(title))
 }
 
 /// A palette button was clicked.
@@ -728,6 +891,41 @@ mod tests {
         assert_eq!(answer.get("rows"), None);
         assert_eq!(answer.selected("one"), Some(&[][..]));
         assert_eq!(answer.choice("one"), None);
+    }
+
+    #[test]
+    fn tables_and_trees_count_rows() {
+        let dialog = Dialog::new("x")
+            .tab("one")
+            .table("t", &["a", "b"], &[&["1", "2"], &["3", "4"]], 1)
+            .tab("two")
+            .tree("n", &[(0, "a"), (1, "b"), (0, "c")], None);
+        assert!(dialog.check().is_ok());
+        let mut fields = dialog.fields;
+        let mut form = Form {
+            changed: None,
+            fields: &mut fields,
+        };
+        assert!(form.set_choice("t", 2).is_err());
+        assert!(form.set_choice("n", 2).is_ok());
+        assert_eq!(form.choice("t"), Some(1));
+        assert_eq!(form.choice("n"), Some(2));
+
+        let table = |rows: &[&[&str]]| Dialog::new("x").table("t", &["a"], rows, 0).check();
+        assert!(table(&[&["1", "2"]]).is_err());
+        assert!(table(&[&["1"], &["2"]]).is_ok());
+        assert!(
+            Dialog::new("x")
+                .tree("n", &[(1, "a")], None)
+                .check()
+                .is_err()
+        );
+        assert!(
+            Dialog::new("x")
+                .tree("n", &[(0, "a")], Some(1))
+                .check()
+                .is_err()
+        );
     }
 
     #[test]

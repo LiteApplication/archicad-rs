@@ -1,0 +1,25 @@
+[package]
+name = "example-integration"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Integration Example"
+description = "A file format, property visibility and settings dialog notifications"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 30
+menu = [
+    { id = "toggle", label = "Hide or show custom properties" },
+]
+property-visibility = true
+settings-dialogs = ["wall"]
+file-types = [
+    { id = "list", label = "Element ID list", extension = "rslist", methods = ["save", "save-3d", "merge"] },
+]

@@ -10,6 +10,9 @@ archicad::menu_addon! {
     "terrain" => terrain,
     "vault" => vault,
     "annotate" => annotate,
+    "shells" => shells,
+    "assemblies" => assemblies,
+    "measure" => measure,
 }
 
 /// The corners of a rectangle, from its lower left one.
@@ -112,7 +115,8 @@ fn drawing() -> Result<()> {
             to: (x + 2.0, y)
         })?;
         create!(Polyline {
-            points: [(x, y + 1.0), (x + 1.0, y + 2.0), (x + 2.0, y + 1.0)]
+            points: [(x, y + 1.0), (x + 1.0, y + 2.0), (x + 2.0, y + 1.0)],
+            curves: [CurvedEdge::new(1, -PI / 3.0)]
         })?;
         create!(Circle {
             center: (x + 4.0, y + 1.0),
@@ -136,7 +140,7 @@ fn drawing() -> Result<()> {
     })
 }
 
-/// A terrain mesh with a slope.
+/// A terrain mesh with a slope and one rounded side.
 fn terrain() -> Result<()> {
     let Some((x, y)) = input::point("Lower left corner of the terrain")? else {
         return Ok(());
@@ -148,7 +152,8 @@ fn terrain() -> Result<()> {
                 (x + 10.0, y, 1.0),
                 (x + 10.0, y + 8.0, 2.5),
                 (x, y + 8.0, 0.5),
-            ]
+            ],
+            curves: [CurvedEdge::new(1, PI / 3.0)]
         })?;
     })
 }
@@ -180,5 +185,74 @@ fn annotate() -> Result<()> {
             through: (from.0, from.1 - 1.0)
         })?;
         create!(Label { at: to })?;
+    })
+}
+
+/// A dome made by revolving a quarter circle, and a ruled canopy beside it.
+fn shells() -> Result<()> {
+    let Some((x, y)) = input::point("Center of the dome")? else {
+        return Ok(());
+    };
+    undoable!("Create shells", {
+        create!(RevolvedShell {
+            profile: [(3.0, 0.0), (0.0, 3.0)],
+            curves: [CurvedEdge::new(0, PI / 2.0)],
+            center: (x, y)
+        })?;
+        create!(RuledShell {
+            profile: [(-2.0, 0.0), (2.0, 0.0)],
+            curves: [CurvedEdge::new(0, -PI / 2.0)],
+            end_profile: [(-3.0, 0.0), (3.0, 1.0)],
+            from: (x + 6.0, y),
+            to: (x + 12.0, y),
+            level: 2.5
+        })?;
+    })
+}
+
+/// A curtain wall, a stair and a railing, each along its own line.
+fn assemblies() -> Result<()> {
+    let Some((x, y)) = input::point("Where to build")? else {
+        return Ok(());
+    };
+    // One undo step each: Archicad can refuse one without losing the others.
+    undoable!("Create curtain wall", {
+        create!(CurtainWall {
+            points: [(x, y), (x + 6.0, y), (x + 9.0, y + 3.0)]
+        })?;
+    })?;
+    undoable!("Create stair", {
+        create!(Stair {
+            baseline: [(x, y + 5.0), (x + 5.0, y + 5.0)]
+        })?;
+    })?;
+    undoable!("Create railing", {
+        create!(Railing {
+            points: [(x, y + 8.0), (x + 4.0, y + 8.0), (x + 6.0, y + 10.0)]
+        })?;
+    })
+}
+
+/// Dimensions that follow what they measure: a wall's thickness and two objects.
+fn measure() -> Result<()> {
+    let Some((from, to)) = input::line("Start of the wall", "End of the wall")? else {
+        return Ok(());
+    };
+    let middle = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    undoable!("Measured wall", {
+        let wall = create!(Wall { from: from, to: to })?;
+        create!(WallThicknessDimension {
+            wall: wall,
+            through: middle
+        })?;
+    })?;
+    let apart = [(from.0, from.1 - 2.0), (from.0 + 3.0, from.1 - 2.0)];
+    undoable!("Measured objects", {
+        let first = create!(Object { at: apart[0] })?;
+        let second = create!(Object { at: apart[1] })?;
+        create!(ObjectDimension {
+            points: [(first, apart[0]), (second, apart[1])],
+            through: (from.0, from.1 - 3.0)
+        })?;
     })
 }

@@ -5,9 +5,8 @@
 //! An add-on is built for one Archicad version, chosen with a feature. The crate has its
 //! own version number, so upgrading it and changing Archicad version are separate.
 //!
-//! ```toml
-//! [dependencies]
-//! archicad = { version = "0.4", features = ["v30"] }
+//! ```sh
+//! cargo add archicad --features v30
 //! ```
 //!
 //! | Feature | Archicad | DevKit |
@@ -37,9 +36,6 @@
 //! default = ["v30"]
 //! v30 = ["archicad/v30"]
 //! v29 = ["archicad/v29"]
-//!
-//! [dependencies]
-//! archicad = "0.4"
 //! ```
 //!
 //! # Layers
@@ -89,6 +85,7 @@ pub mod drawing;
 pub mod element;
 pub mod events;
 pub mod input;
+pub mod integration;
 pub mod preferences;
 pub mod project;
 pub mod properties;
@@ -104,8 +101,9 @@ pub use addon::Addon;
 pub use addon::declares_menu_id as __declares_menu_id;
 pub use create::composite;
 pub use create::{
-    Arc, Beam, Circle, Column, CurvedEdge, Door, Fill, Label, Line, LinearDimension, Mesh, Object,
-    Polyline, Roof, Shell, Skylight, Slab, Text, Wall, Window, Zone,
+    Arc, Beam, Circle, Column, CurtainWall, CurvedEdge, Door, Fill, Label, Line, LinearDimension,
+    Mesh, Object, ObjectDimension, Polyline, Railing, RevolvedShell, Roof, RuledShell, Shell,
+    Skylight, Slab, Stair, Text, Wall, WallThicknessDimension, Window, Zone,
 };
 pub use error::{Error, Result};
 pub use guid::Guid;
