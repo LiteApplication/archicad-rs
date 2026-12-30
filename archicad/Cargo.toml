@@ -3,6 +3,7 @@ name = "archicad"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Write native Archicad add-ons in Rust, without unsafe code"
 links = "archicad_addon_shim"
 

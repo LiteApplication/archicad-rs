@@ -8,6 +8,7 @@ exclude = ["examples"]
 version = "30.3000.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/LiteApplication/archicad-rs"
 
 [workspace.dependencies]
 archicad-codegen = { path = "archicad-codegen", version = "=30.3000.0" }

@@ -3,6 +3,7 @@ name = "cargo-archicad"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "cargo build-extension-win / build-extension-macos for Archicad add-ons written in Rust"
 
 [dependencies]
