@@ -1,3 +1,7 @@
-# One function name per line: declarations that cannot be compiled or linked.
+# One function name per line: declarations that cannot be compiled, linked or safely wrapped.
 # Declared by the Archicad 25 headers, but not in its libraries.
 ACAPI_AnalyticalModel_GetAnalyticalMemberPartRefCurve
+# Returns element memos the caller must dispose, which the Rust values cannot do.
+ACAPI_Favorite_Read
+# Returns attribute definitions that own handles the caller must dispose.
+ACAPI_Attribute_GetAttributesFromProject

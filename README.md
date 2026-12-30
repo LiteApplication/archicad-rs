@@ -15,12 +15,12 @@ archicad = { version = "0.1", features = ["v30"] }
 
 | Feature | Archicad | DevKit | Generated functions | Skipped |
 |---|---|---|---|---|
-| `v30` | 30 | 30.3000 | 635 | 237 |
-| `v29` | 29 | 29.3100 | 620 | 229 |
-| `v28` | 28 | 28.4001 | 627 | 228 |
-| `v27` | 27 | 27.6003 | 638 | 224 |
-| `v26` | 26 | 26.7000 | 337 | 127 |
-| `v25` | 25 | 25.7000 | 340 | 118 |
+| `v30` | 30 | 30.3000 | 711 | 161 |
+| `v29` | 29 | 29.3100 | 695 | 154 |
+| `v28` | 28 | 28.4001 | 701 | 154 |
+| `v27` | 27 | 27.6003 | 710 | 152 |
+| `v26` | 26 | 26.7000 | 359 | 105 |
+| `v25` | 25 | 25.7000 | 357 | 101 |
 
 Archicad 25 and 26 have an older API with fewer typed functions. Names and signatures in
 `archicad::api` differ between Archicad versions, as they do in C++. To build one add-on for several
@@ -160,16 +160,30 @@ cd examples/create && cargo build-extension-win   # examples/target/archicad/<ve
 - **Callbacks**: event notifications (`archicad::events`), input previews (`archicad::input`) and the
   DevKit functions that report drawing data through a callback (`archicad::drawing`).
 - **Generated** (`archicad::api`): wrappers made from the DevKit headers at build time. On 30.3000:
-  635 functions and 365 structs. `api::element::get`, `api::enums`, and so on.
+  711 functions and 369 structs. `api::element::get`, `api::enums`, and so on.
   The `API_` prefix is dropped from names (`API_Elem_Head` is `api::Elem_Head`), except where
   the rest would not be a name (`API_3D…`, `API_Box`).
   Put code that uses them inside `archicad::native_only! { }`.
 
-**Not covered:** raw handles, arrays by pointer and C++ classes, and struct fields of those kinds;
+How C++ types appear in `archicad::api`:
+
+| C++ | Rust |
+|---|---|
+| `IO::Location` | a path, `&str` or `&mut String` |
+| C strings and UnId buffers | `&str` or `&mut String` |
+| `GS::Array` | a vector; nested arrays are flattened, with a `_sizes` vector of lengths |
+| `GS::HashTable`, `GS::Pair` | parallel vectors: `_keys` and `_values`, `_first` and `_second` |
+| `std::optional` | a `has_` flag next to the value |
+| arrays allocated by Archicad | a vector; the DevKit memory is freed for you |
+
+Only the cases whose encoding, length and ownership are known are wrapped.
+
+**Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct fields of those kinds
+(including file paths);
 custom dialogs with input fields and palettes (`DG`); other element types to create; custom JSON
 commands; pet palettes (they need icon resources); and the handlers for file types, settings pages,
 property and classification visibility, publishing and data conversion. `coverage.txt` in the build
-output lists every function the generator skipped (237 on 30.3000) and why, including the callback
+output lists every function the generator skipped (161 on 30.3000) and why, including the callback
 ones that the hand-written modules above wrap. To add one, write it in `archicad/cpp/shim.cpp` and declare it in
 `archicad/src/native.rs`.
 

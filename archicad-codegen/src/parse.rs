@@ -10,6 +10,126 @@ use crate::model::*;
 /// Functions that release memory the wrappers own, so calling them by hand is never needed.
 const DENIED: &[&str] = &[];
 
+/// What a `char *` parameter stands for, which its type does not say.
+#[derive(Clone, Copy)]
+enum Chars {
+    /// An input string. The ones listed are ASCII: library part unique IDs, GUIDs and
+    /// file extensions.
+    In,
+    /// An output buffer of this many bytes.
+    Out(usize),
+    /// Superseded by a `GS::UniString *` parameter of the same function.
+    Unused,
+}
+
+/// Library part unique IDs fit `API_LibPart::ownUnID`, which is what the DevKit examples use.
+const UN_ID: Chars = Chars::Out(128);
+
+/// The `char *` parameters whose meaning is known: (function, parameter, meaning).
+/// Any other keeps its function skipped.
+const CHARS: &[(&str, &str, Chars)] = &[
+    (
+        "ACAPI_AddOnIntegration_RegisterFileType",
+        "extname",
+        Chars::In,
+    ),
+    ("ACAPI_Element_GetElemCreatorToolUnId", "unIDStr", UN_ID),
+    (
+        "ACAPI_Element_SetEmptyHoleUnId",
+        "emptyHoleUnIdStr",
+        Chars::In,
+    ),
+    (
+        "ACAPI_Element_SetEmptyHoleUnId",
+        "emptyOpeningSubtypeUnIDStr",
+        Chars::In,
+    ),
+    (
+        "ACAPI_LibraryPart_CheckLibPartSubtypeOf",
+        "successorUnIDStr",
+        Chars::In,
+    ),
+    (
+        "ACAPI_LibraryPart_CheckLibPartSubtypeOf",
+        "predecessorUnIDStr",
+        Chars::In,
+    ),
+    (
+        "ACAPI_LibraryPart_CheckLibPartSubtypeOfbyMain",
+        "successorUnIDStr",
+        Chars::In,
+    ),
+    (
+        "ACAPI_LibraryPart_CheckLibPartSubtypeOfbyMain",
+        "predecessorUnIDStr",
+        Chars::In,
+    ),
+    (
+        "ACAPI_LibraryPart_CompareLibPartUnIds",
+        "unIDStr1",
+        Chars::In,
+    ),
+    (
+        "ACAPI_LibraryPart_CompareLibPartUnIds",
+        "unIDStr2",
+        Chars::In,
+    ),
+    ("ACAPI_LibraryPart_GetBuiltInLibpartUnId", "lpfUnId", UN_ID),
+    ("ACAPI_LibraryPart_GetElemLibPartUnId", "lpfUnId", UN_ID),
+    ("ACAPI_LibraryPart_GetLibPartUnIDStr", "libPartUnId", UN_ID),
+    ("ACAPI_MenuItem_AddMenuItemText", "weText", Chars::Unused),
+    ("ACAPI_MenuItem_GetMenuItemText", "itemText", Chars::Unused),
+    ("ACAPI_MenuItem_SetMenuItemText", "itemText", Chars::Unused),
+    ("ACAPI_View_GoToView", "viewGuidStr", Chars::In),
+    (
+        "ACAPI_Window_AddTextWindowContent",
+        "content",
+        Chars::Unused,
+    ),
+];
+
+/// The `T **` and `T ***` parameters the DevKit allocates, and whose length and disposal are
+/// known: (function, parameter, parameter holding the length). Without one, the length is
+/// that of the allocated block. Any other keeps its function skipped.
+const ARRAYS: &[(&str, &str, Option<&str>)] = &[
+    ("ACAPI_Database_GetDetailDatabases", "databaseUnIds", None),
+    ("ACAPI_Database_GetLayoutDatabases", "databaseUnIds", None),
+    (
+        "ACAPI_Database_GetMasterLayoutDatabases",
+        "databaseUnIds",
+        None,
+    ),
+    ("ACAPI_Database_GetSectionDatabases", "databaseUnIds", None),
+    (
+        "ACAPI_Database_GetElevationDatabases",
+        "databaseUnIds",
+        None,
+    ),
+    (
+        "ACAPI_Database_GetInteriorElevationDatabases",
+        "databaseUnIds",
+        None,
+    ),
+    (
+        "ACAPI_Database_GetWorksheetDatabases",
+        "databaseUnIds",
+        None,
+    ),
+    (
+        "ACAPI_Database_GetDocumentFrom3DDatabases",
+        "databaseUnIds",
+        None,
+    ),
+    ("ACAPI_Element_GetDescriptors", "descRef", Some("nDesc")),
+    (
+        "ACAPI_LibraryPart_GetSectionList",
+        "sections",
+        Some("nSection"),
+    ),
+    ("ACAPI_ModelAccess_DecomposePgon", "cpoly", None),
+    ("ACAPI_Polygon_TriangulatePoly", "coords", None),
+];
+
 struct Parser<'tu> {
     /// Definitions of `API_*` records, by name.
     definitions: HashMap<String, Entity<'tu>>,
@@ -160,23 +280,43 @@ impl<'tu> Parser<'tu> {
             Ret::Void
         } else {
             match self.value(result) {
-                Some(ty @ (Ty::Scalar(_) | Ty::Guid | Ty::UniString)) => Ret::Value(ty),
+                Some(ty @ (Ty::Scalar(_) | Ty::Guid | Ty::UniString | Ty::RecordArray(_))) => {
+                    Ret::Value(ty)
+                }
                 _ => return Err(format!("returns {}", result.get_display_name())),
             }
         };
         let arguments = entity.get_arguments().unwrap_or_default();
         let mut params = Vec::new();
         for (i, arg) in arguments.iter().enumerate() {
+            // An allocated array may be followed by an optional `GS::Array` doing the same.
+            let allocated = |p: &Param| matches!(p.ty, Ty::Allocated { .. });
+            if has_default_value(arg) && params.iter().any(allocated) {
+                break;
+            }
             let ty = arg.get_type().ok_or("untyped parameter")?;
             let mut param_name = arg.get_name().unwrap_or_default();
             if param_name.is_empty() {
                 param_name = format!("arg{i}");
             }
-            match self.param(ty, &param_name) {
+            match self
+                .chars(ty, name, &param_name)
+                .or_else(|| self.array(ty, name, &param_name))
+                .or_else(|| self.param(ty, &param_name))
+            {
                 Some(p) => params.push(p),
                 // A trailing parameter with a default can simply be left out.
                 None if has_default_value(arg) => break,
                 None => return Err(format!("parameter {param_name}: {}", ty.get_display_name())),
+            }
+        }
+        // Only read, though declared `GS::UniString *`.
+        if matches!(
+            name,
+            "ACAPI_MenuItem_SetMenuItemText" | "ACAPI_MenuItem_AddMenuItemText"
+        ) {
+            for p in params.iter_mut().filter(|p| p.ty == Ty::UniString) {
+                p.out = false;
             }
         }
         Ok(Function {
@@ -184,6 +324,67 @@ impl<'tu> Parser<'tu> {
             params,
             ret,
             doc: documentation(entity),
+        })
+    }
+
+    /// An allocated array listed in [`ARRAYS`], or the parameter holding its length.
+    fn array(&mut self, ty: Type<'tu>, function: &str, name: &str) -> Option<Param> {
+        let pointee = ty.get_canonical_type().get_pointee_type()?;
+        let &(_, array, count) = ARRAYS.iter().find(|a| a.0 == function)?;
+        let (ty, out, element) = if count == Some(name) {
+            (Ty::Count, false, pointee)
+        } else if array == name {
+            let mut element = pointee.get_canonical_type().get_pointee_type()?;
+            let handle = element.get_canonical_type().get_kind() == TypeKind::Pointer;
+            if handle {
+                element = element.get_canonical_type().get_pointee_type()?;
+            }
+            let value = self.value(element)?;
+            if !matches!(value, Ty::Record(_) | Ty::Scalar(_)) {
+                return None;
+            }
+            let element_ty = Box::new(value);
+            (
+                Ty::Allocated {
+                    element: element_ty,
+                    handle,
+                },
+                true,
+                element,
+            )
+        } else {
+            return None;
+        };
+        Some(Param {
+            name: name.to_owned(),
+            ty,
+            out,
+            pointer: true,
+            spelling: element.get_canonical_type().get_display_name(),
+        })
+    }
+
+    /// A `char *` parameter listed in [`CHARS`].
+    fn chars(&self, ty: Type<'tu>, function: &str, name: &str) -> Option<Param> {
+        let pointee = ty.get_canonical_type().get_pointee_type()?;
+        if !matches!(pointee.get_kind(), TypeKind::CharS | TypeKind::CharU) {
+            return None;
+        }
+        let (.., chars) = CHARS
+            .iter()
+            .find(|(f, p, _)| *f == function && *p == name)?;
+        let ty = match *chars {
+            Chars::In if pointee.is_const_qualified() => Ty::CStr,
+            Chars::Out(size) if !pointee.is_const_qualified() => Ty::CharBuffer(size),
+            Chars::Unused => Ty::Null,
+            _ => return None,
+        };
+        Some(Param {
+            name: name.to_owned(),
+            out: matches!(ty, Ty::CharBuffer(_)),
+            ty,
+            pointer: true,
+            spelling: String::new(),
         })
     }
 
@@ -195,11 +396,17 @@ impl<'tu> Parser<'tu> {
             _ => (canonical, false, false),
         };
         let out = indirect && !inner.is_const_qualified();
-        let value = self.value(inner)?;
+        let value = match self.value(inner) {
+            Some(value) => value,
+            None => self.container(inner, out)?,
+        };
         // A pointer to numbers is often an array whose length the types do not show.
         if pointer && matches!(value, Ty::Scalar(_)) {
             let lower = name.to_ascii_lowercase();
-            if !out || lower.ends_with('s') || lower.contains("list") || lower.contains("array") {
+            // "status" is singular, and enums named so are single values.
+            let plural = lower.ends_with('s')
+                && !(matches!(value, Ty::Scalar(Scalar::Enum(_))) && lower.ends_with("status"));
+            if !out || plural || lower.contains("list") || lower.contains("array") {
                 return None;
             }
         }
@@ -228,6 +435,75 @@ impl<'tu> Parser<'tu> {
             pointer,
             spelling,
         })
+    }
+
+    /// A container of representable types. Only flat ones can be passed in.
+    fn container(&mut self, ty: Type<'tu>, out: bool) -> Option<Ty> {
+        let canonical = ty.get_canonical_type();
+        let shape = self.shape(canonical)?;
+        let readable = match &shape {
+            Shape::Array(e) => e.is_value(),
+            Shape::Table(k, v) => k.is_value() && v.is_value(),
+            Shape::Optional(_) => false,
+            _ => return None,
+        };
+        if !out && !readable {
+            return None;
+        }
+        let cpp = canonical
+            .get_display_name()
+            .trim_start_matches("const ")
+            .to_owned();
+        Some(Ty::Container(Box::new(shape), cpp))
+    }
+
+    fn shape(&mut self, ty: Type<'tu>) -> Option<Shape> {
+        let canonical = ty.get_canonical_type();
+        if canonical.get_kind() == TypeKind::Record {
+            let name = qualified(&canonical.get_declaration()?);
+            // Non-type arguments, such as the capacity of `ArrayFB`, are `None`.
+            let args: Vec<Type<'tu>> = canonical
+                .get_template_argument_types()
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .collect();
+            match (name.as_str(), args.as_slice()) {
+                ("GS::Guid", _) => return Some(Shape::GsGuid),
+                ("GS::Pair", &[a, b, ..]) => {
+                    return Some(Shape::Pair(self.element(a)?, self.element(b)?));
+                }
+                ("GS::Array", &[e, ..]) => return Some(Shape::Array(self.element(e)?)),
+                ("GS::HashTable", &[k, v, ..]) => {
+                    return Some(Shape::Table(self.element(k)?, self.element(v)?));
+                }
+                ("GS::ArrayFB", &[e, ..]) => {
+                    let spelling = canonical.get_display_name();
+                    let size = spelling.trim_end_matches('>').rsplit(", ").next()?;
+                    let size = size.trim_end_matches(['U', 'L']).parse().ok()?;
+                    return Some(Shape::Fixed(self.element(e)?, size));
+                }
+                (n, &[e]) if n.starts_with("std::") && n.ends_with("::optional") => {
+                    let value = self.element(e)?;
+                    return matches!(*value, Shape::Value(Ty::Record(_)))
+                        .then(|| Shape::Optional(value));
+                }
+                _ => {}
+            }
+        }
+        match self.value(canonical)? {
+            ty @ (Ty::Scalar(_) | Ty::Guid | Ty::UniString | Ty::Record(_)) => {
+                Some(Shape::Value(ty))
+            }
+            _ => None,
+        }
+    }
+
+    /// What a container can hold.
+    fn element(&mut self, ty: Type<'tu>) -> Option<Box<Shape>> {
+        self.shape(ty)
+            .filter(|s| !matches!(s, Shape::Table(..) | Shape::Optional(_)))
+            .map(Box::new)
     }
 
     /// Classifies a by-value type.
@@ -269,6 +545,7 @@ impl<'tu> Parser<'tu> {
         match qualified(&decl).as_str() {
             "API_Guid" => Some(Ty::Guid),
             "GS::UniString" => Some(Ty::UniString),
+            "IO::Location" => Some(Ty::Location),
             "GS::Array" => {
                 let element = ty
                     .get_template_argument_types()?
@@ -277,6 +554,7 @@ impl<'tu> Parser<'tu> {
                     .flatten()?;
                 match self.value(element)? {
                     Ty::Guid => Some(Ty::GuidArray),
+                    Ty::Location => Some(Ty::LocationArray),
                     Ty::Record(name) => Some(Ty::RecordArray(name)),
                     _ => None,
                 }
@@ -341,8 +619,9 @@ impl<'tu> Parser<'tu> {
                 self.value(ty).map(FieldTy::Value)
             };
             match kind {
-                // Arrays of records are not exposed as fields yet.
-                Some(FieldTy::Value(Ty::RecordArray(_))) | None => {}
+                // Arrays of records and file paths are not exposed as fields yet.
+                Some(FieldTy::Value(Ty::RecordArray(_) | Ty::Location | Ty::LocationArray))
+                | None => {}
                 Some(ty) => fields.push(Field {
                     name: field_name,
                     ty,

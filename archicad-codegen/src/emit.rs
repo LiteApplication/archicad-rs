@@ -176,8 +176,16 @@ fn param_types(ty: &Ty, out: bool) -> (String, String) {
         Ty::Scalar(s) => (s.rust(), s.cpp()),
         Ty::Guid if out => ("&mut ArcGuid".into(), "ArcGuid &".into()),
         Ty::Guid => ("&ArcGuid".into(), "const ArcGuid &".into()),
-        Ty::UniString if out => ("&mut String".into(), "rust::String &".into()),
-        Ty::UniString => ("&str".into(), "rust::Str".into()),
+        Ty::UniString | Ty::Location if out => ("&mut String".into(), "rust::String &".into()),
+        Ty::UniString | Ty::Location => ("&str".into(), "rust::Str".into()),
+        Ty::LocationArray if out => (
+            "&mut Vec<String>".into(),
+            "rust::Vec<rust::String> &".into(),
+        ),
+        Ty::LocationArray => (
+            "&Vec<String>".into(),
+            "const rust::Vec<rust::String> &".into(),
+        ),
         Ty::Record(r) if out => (format!("Pin<&mut {}>", rust_name(r)), format!("::{r} &")),
         Ty::Record(r) => (format!("&{}", rust_name(r)), format!("const ::{r} &")),
         Ty::GuidArray if out => ("&mut Vec<ArcGuid>".into(), "rust::Vec<ArcGuid> &".into()),
@@ -190,8 +198,134 @@ fn param_types(ty: &Ty, out: bool) -> (String, String) {
             format!("&CxxVector<{}>", rust_name(r)),
             format!("const std::vector<::{r}> &"),
         ),
+        Ty::CStr => ("&str".into(), "rust::Str".into()),
+        Ty::CharBuffer(_) => ("&mut String".into(), "rust::String &".into()),
+        Ty::Allocated { element, .. } => match &**element {
+            Ty::Record(r) => return param_types(&Ty::RecordArray(r.clone()), true),
+            Ty::Scalar(s) => (
+                format!("&mut Vec<{}>", s.rust()),
+                format!("rust::Vec<{}> &", s.cpp()),
+            ),
+            _ => unreachable!("only structs and numbers are parsed"),
+        },
+        Ty::Container(..) => unreachable!("spread over several parameters"),
+        Ty::Null | Ty::Count => unreachable!("has no parameter in the wrapper"),
     };
     (rust, cpp)
+}
+
+/// The parameters one element of a container is spread over: (name, type).
+fn columns(shape: &Shape, name: &str) -> Vec<(String, Ty)> {
+    match shape {
+        Shape::Value(ty) => vec![(name.into(), ty.clone())],
+        Shape::GsGuid => vec![(name.into(), Ty::Guid)],
+        Shape::Pair(a, b) => [
+            columns(a, &format!("{name}_first")),
+            columns(b, &format!("{name}_second")),
+        ]
+        .concat(),
+        Shape::Fixed(e, size) => (0..*size)
+            .flat_map(|i| columns(e, &format!("{name}_{i}")))
+            .collect(),
+        // Nested arrays are concatenated, with their lengths beside them.
+        Shape::Array(e) => {
+            let size = Scalar::Int {
+                bits: 32,
+                signed: false,
+            };
+            let sizes = (format!("{name}_sizes"), Ty::Scalar(size));
+            std::iter::once(sizes).chain(columns(e, name)).collect()
+        }
+        Shape::Table(..) | Shape::Optional(_) => unreachable!("never parsed as an element"),
+    }
+}
+
+/// The parameters of a whole container, one vector each.
+fn rows(shape: &Shape, name: &str) -> Vec<(String, Ty)> {
+    match shape {
+        Shape::Array(e) => columns(e, name),
+        Shape::Table(k, v) => [
+            columns(k, &format!("{name}_keys")),
+            columns(v, &format!("{name}_values")),
+        ]
+        .concat(),
+        _ => unreachable!("not passed as vectors"),
+    }
+}
+
+/// Rust type and C++ type of the vector holding one column.
+fn column_types(ty: &Ty, out: bool) -> (String, String) {
+    match ty {
+        Ty::Scalar(s) if out => (
+            format!("&mut Vec<{}>", s.rust()),
+            format!("rust::Vec<{}> &", s.cpp()),
+        ),
+        Ty::Scalar(s) => (
+            format!("&Vec<{}>", s.rust()),
+            format!("const rust::Vec<{}> &", s.cpp()),
+        ),
+        Ty::Guid => param_types(&Ty::GuidArray, out),
+        // Paths and strings both cross as `String`.
+        Ty::UniString => param_types(&Ty::LocationArray, out),
+        Ty::Record(r) => param_types(&Ty::RecordArray(r.clone()), out),
+        _ => unreachable!("not a column"),
+    }
+}
+
+/// C++ appending one element to its columns, in the order of [`columns`].
+fn push_element(
+    shape: &Shape,
+    value: &str,
+    columns: &mut impl Iterator<Item = String>,
+    depth: usize,
+    code: &mut String,
+) {
+    let mut column = || columns.next().expect("one column per value");
+    match shape {
+        Shape::Value(ty) => {
+            let value = match ty {
+                Ty::Scalar(s) => format!("static_cast<{}>({value})", s.cpp()),
+                Ty::Guid => format!("arc::fromApi({value})"),
+                Ty::UniString => format!("arc::str({value})"),
+                _ => value.to_owned(),
+            };
+            writeln!(code, "        {}.push_back({value});", column()).unwrap();
+        }
+        Shape::GsGuid => writeln!(
+            code,
+            "        {}.push_back(arc::fromApi(GSGuid2APIGuid({value})));",
+            column()
+        )
+        .unwrap(),
+        Shape::Pair(a, b) => {
+            push_element(a, &format!("{value}.first"), columns, depth, code);
+            push_element(b, &format!("{value}.second"), columns, depth, code);
+        }
+        Shape::Fixed(e, size) => {
+            for i in 0..*size {
+                push_element(e, &format!("arc::at({value}, {i})"), columns, depth, code);
+            }
+        }
+        Shape::Array(e) => {
+            writeln!(code, "        {}.push_back({value}.GetSize());", column()).unwrap();
+            let item = format!("v{}", depth + 1);
+            writeln!(code, "        for (const auto &{item} : {value}) {{").unwrap();
+            push_element(e, &item, columns, depth + 1, code);
+            code.push_str("        }\n");
+        }
+        Shape::Table(..) | Shape::Optional(_) => unreachable!("never parsed as an element"),
+    }
+}
+
+/// C++ for the DevKit's value of an input element.
+fn read_element(shape: &Shape, value: &str) -> String {
+    match shape {
+        Shape::Value(Ty::Scalar(Scalar::Enum(en))) => format!("static_cast<{en}>({value})"),
+        Shape::Value(Ty::Guid) => format!("arc::toApi({value})"),
+        Shape::Value(Ty::UniString) => format!("arc::uni({value})"),
+        Shape::GsGuid => format!("APIGuid2GSGuid(arc::toApi({value}))"),
+        _ => value.to_owned(),
+    }
 }
 
 fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
@@ -201,7 +335,81 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
     let mut after = String::new();
     let mut call = Vec::new();
     let mut used = HashSet::new();
+    // Whether some container holds containers.
+    let mut nested = false;
     for (i, p) in f.params.iter().enumerate() {
+        if p.ty == Ty::Null {
+            call.push("nullptr".to_owned());
+            continue;
+        }
+        if p.ty == Ty::Count {
+            writeln!(before, "    {} t{i} = 0;", p.spelling).unwrap();
+            call.push(format!("&t{i}"));
+            continue;
+        }
+        if let Ty::Container(shape, spelling) = &p.ty {
+            writeln!(before, "    {spelling} t{i};").unwrap();
+            call.push(format!("{}t{i}", if p.pointer { "&" } else { "" }));
+            if let Shape::Optional(value) = &**shape {
+                let Shape::Value(record) = &**value else {
+                    unreachable!("only optional structs are parsed")
+                };
+                let (rust, cpp) = param_types(record, true);
+                let has = unique(ident(&format!("has_{}", p.name)), &mut used);
+                rust_params.push(format!("{has}: &mut bool"));
+                rust_params.push(format!("{}: {rust}", unique(ident(&p.name), &mut used)));
+                cpp_params.push(format!("bool &a{i}_0"));
+                cpp_params.push(format!("{cpp} a{i}_1"));
+                writeln!(
+                    after,
+                    "    a{i}_0 = t{i}.has_value();\n    if (t{i}) a{i}_1 = *t{i};"
+                )
+                .unwrap();
+                continue;
+            }
+            let mut vectors = Vec::new();
+            for (j, (column, ty)) in rows(shape, &p.name).into_iter().enumerate() {
+                let (rust, cpp) = column_types(&ty, p.out);
+                nested |= column.ends_with("_sizes");
+                rust_params.push(format!("{}: {rust}", unique(ident(&column), &mut used)));
+                cpp_params.push(format!("{cpp} a{i}_{j}"));
+                vectors.push(format!("a{i}_{j}"));
+            }
+            if p.out {
+                for vector in &vectors {
+                    writeln!(after, "    {vector}.clear();").unwrap();
+                }
+                let mut columns = vectors.into_iter();
+                let mut body = String::new();
+                match &**shape {
+                    Shape::Array(e) => push_element(e, "v", &mut columns, 0, &mut body),
+                    Shape::Table(k, v) => {
+                        push_element(k, "arc::deref(v.key)", &mut columns, 0, &mut body);
+                        push_element(v, "arc::deref(v.value)", &mut columns, 0, &mut body);
+                    }
+                    _ => unreachable!("not passed as vectors"),
+                }
+                writeln!(after, "    for (const auto &v : t{i}) {{\n{body}    }}").unwrap();
+            } else {
+                match &**shape {
+                    Shape::Array(e) => writeln!(
+                        before,
+                        "    for (const auto &v : a{i}_0) t{i}.Push({});",
+                        read_element(e, "v")
+                    )
+                    .unwrap(),
+                    Shape::Table(k, v) => writeln!(
+                        before,
+                        "    arc::sameSize(a{i}_0.size(), a{i}_1.size());\n    for (std::size_t n = 0; n < a{i}_0.size(); ++n) t{i}.Add({}, {});",
+                        read_element(k, &format!("a{i}_0[n]")),
+                        read_element(v, &format!("a{i}_1[n]"))
+                    )
+                    .unwrap(),
+                    _ => unreachable!("only flat containers are inputs"),
+                }
+            }
+            continue;
+        }
         let (rust, cpp) = param_types(&p.ty, p.out);
         rust_params.push(format!("{}: {rust}", unique(ident(&p.name), &mut used)));
         cpp_params.push(format!("{cpp} a{i}"));
@@ -235,7 +443,71 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                 if p.out {
                     writeln!(after, "    a{i} = arc::str({t});").unwrap();
                 }
-                local(format!("{constness}GS::UniString {t} = arc::uni(a{i});"))
+                // Not const: some inputs are declared `GS::UniString *`.
+                local(format!("GS::UniString {t} = arc::uni(a{i});"))
+            }
+            Ty::CStr => {
+                local(format!("const std::string {t}(a{i}.data(), a{i}.size());"));
+                format!("{t}.c_str()")
+            }
+            Ty::CharBuffer(size) => {
+                writeln!(
+                    after,
+                    "    a{i} = rust::String::lossy({t}, strnlen({t}, sizeof {t}));"
+                )
+                .unwrap();
+                local(format!("char {t}[{size}] = {{}};"));
+                t.clone()
+            }
+            Ty::Container(..) | Ty::Null | Ty::Count => unreachable!("skipped above"),
+            Ty::Allocated { handle, .. } => {
+                let (stars, data, size, kill) = if *handle {
+                    (
+                        "**",
+                        format!("(*{t})"),
+                        format!("BMGetHandleSize(reinterpret_cast<GSHandle>({t}))"),
+                        format!("BMKillHandle(reinterpret_cast<GSHandle *>(&{t}))"),
+                    )
+                } else {
+                    (
+                        "*",
+                        t.clone(),
+                        format!("BMGetPtrSize(reinterpret_cast<GSPtr>({t}))"),
+                        format!("BMKillPtr(reinterpret_cast<GSPtr *>(&{t}))"),
+                    )
+                };
+                // The block bounds the length, whatever the DevKit reports.
+                let bound = f
+                    .params
+                    .iter()
+                    .position(|p| p.ty == Ty::Count)
+                    .map(|c| {
+                        format!(
+                            "        if (static_cast<std::size_t>(t{c}) < n) n = static_cast<std::size_t>(t{c});\n"
+                        )
+                    })
+                    .unwrap_or_default();
+                writeln!(
+                    after,
+                    "    a{i}.clear();\n    if ({t} != nullptr) {{\n        std::size_t n = static_cast<std::size_t>({size}) / sizeof *{data};\n{bound}        for (std::size_t k = 0; k < n; ++k) a{i}.push_back({data}[k]);\n        {kill};\n    }}"
+                )
+                .unwrap();
+                local(format!("{} {stars}{t} = nullptr;", p.spelling))
+            }
+            Ty::Location => {
+                if p.out {
+                    writeln!(after, "    a{i} = arc::path({t});").unwrap();
+                }
+                local(format!(
+                    "{constness}IO::Location {t} = arc::location(a{i});"
+                ))
+            }
+            Ty::LocationArray => {
+                if p.out {
+                    writeln!(after, "    a{i}.clear();\n    for (const IO::Location &l : {t}) a{i}.push_back(arc::path(l));").unwrap();
+                }
+                writeln!(before, "    GS::Array<IO::Location> {t};\n    for (const rust::String &s : a{i}) {t}.Push(arc::location(s));").unwrap();
+                format!("{address}{t}")
             }
             Ty::Record(_) => format!("{address}a{i}"),
             Ty::GuidArray => {
@@ -279,6 +551,11 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
             let (rust, cpp, convert) = match ty {
                 Ty::Scalar(s) => (s.rust(), s.cpp(), format!("static_cast<{}>(r)", s.cpp())),
                 Ty::Guid => ("ArcGuid".into(), "ArcGuid".into(), "arc::fromApi(r)".into()),
+                Ty::RecordArray(r) => (
+                    format!("UniquePtr<CxxVector<{}>>", rust_name(r)),
+                    format!("std::unique_ptr<std::vector<::{r}>>"),
+                    "arc::toVector(r)".into(),
+                ),
                 _ => ("String".into(), "rust::String".into(), "arc::str(r)".into()),
             };
             (
@@ -292,6 +569,9 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
     let mut doc = format!("`{}`", f.name);
     if !f.doc.is_empty() {
         doc = format!("{}\n\nC++: {doc}", doc::link(&f.doc, &e.links));
+    }
+    if nested {
+        doc.push_str("\n\nNested containers are concatenated: `*_sizes` gives how many values each entry has.");
     }
     e.bridge.push_str(&attribute("        ", &doc));
     e.function(
@@ -451,7 +731,18 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
                 format!("    return arc::fromUChars(v.{f});\n"),
                 format!("    arc::toUChars(v.{f}, x);\n"),
             ),
-            FieldTy::Value(Ty::Record(_) | Ty::RecordArray(_)) => {
+            FieldTy::Value(
+                Ty::Record(_)
+                | Ty::RecordArray(_)
+                | Ty::Location
+                | Ty::LocationArray
+                | Ty::CStr
+                | Ty::CharBuffer(_)
+                | Ty::Container(..)
+                | Ty::Null
+                | Ty::Allocated { .. }
+                | Ty::Count,
+            ) => {
                 unreachable!("handled above or never parsed")
             }
         };
@@ -492,13 +783,26 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
 pub fn emit(model: &Model) -> Output {
     let mut e = Emitter::default();
 
-    let in_arrays: BTreeSet<&str> = model
+    let in_arrays: BTreeSet<String> = model
         .functions
         .iter()
         .flat_map(|f| &f.params)
-        .filter_map(|p| match &p.ty {
-            Ty::RecordArray(r) => Some(r.as_str()),
-            _ => None,
+        .flat_map(|p| match &p.ty {
+            Ty::RecordArray(r) => vec![r.clone()],
+            Ty::Allocated { element, .. } => match &**element {
+                Ty::Record(r) => vec![r.clone()],
+                _ => vec![],
+            },
+            Ty::Container(shape, _) if !matches!(**shape, Shape::Optional(_)) => {
+                rows(shape, &p.name)
+                    .into_iter()
+                    .filter_map(|(_, ty)| match ty {
+                        Ty::Record(r) => Some(r),
+                        _ => None,
+                    })
+                    .collect()
+            }
+            _ => vec![],
         })
         .collect();
     // Every public path is settled first, so that documentation can link forwards too.
@@ -541,7 +845,7 @@ pub fn emit(model: &Model) -> Output {
     }
 
     for r in &model.records {
-        wrap_record(&mut e, r, in_arrays.contains(r.name.as_str()));
+        wrap_record(&mut e, r, in_arrays.contains(&r.name));
     }
     for (f, wrapper) in &functions {
         wrap_function(&mut e, f, wrapper);
@@ -589,7 +893,10 @@ pub fn emit(model: &Model) -> Output {
 }
 
 const PRELUDE: &str = r#"#include "cpp/common.h"
+#include "BM.hpp"
+#include "Location.hpp"
 #include <new>
+#include <optional>
 
 // Memos own handles; release them together with the Rust value.
 template <> struct std::default_delete<API_ElementMemo> {
@@ -610,6 +917,15 @@ template <typename T> std::unique_ptr<T> alloc_zeroed() {
     std::memset(memory, 0, sizeof(T));
     return std::unique_ptr<T>(static_cast<T *>(memory));
 }
+// File paths. A path that does not parse gives a location the DevKit rejects.
+inline IO::Location location(rust::Str path) {
+    return path.empty() ? IO::Location() : IO::Location(uni(path));
+}
+inline rust::String path(const IO::Location &location) {
+    GS::UniString out;
+    location.ToPath(&out); // Stays empty for an unset location.
+    return str(out);
+}
 template <typename C, std::size_t N> rust::String fromUChars(const C (&chars)[N]) {
     C copy[N];
     std::memcpy(copy, chars, sizeof copy);
@@ -619,6 +935,21 @@ template <typename C, std::size_t N> rust::String fromUChars(const C (&chars)[N]
 template <typename C, std::size_t N> void toUChars(C (&chars)[N], rust::Str value) {
     GS::ucsncpy(chars, uni(value).ToUStr().Get(), N - 1);
     chars[N - 1] = 0;
+}
+// GS containers. `HashTable` pairs hold pointers up to Archicad 27 and references since.
+template <typename T> const T &deref(T *value) { return *value; }
+template <typename T> const T &deref(const T &value) { return value; }
+// An element of a short array, which may hold less than its capacity.
+template <typename T> T at(const GS::Array<T> &array, UIndex i) {
+    return i < array.GetSize() ? array[i] : T();
+}
+template <typename T> std::unique_ptr<std::vector<T>> toVector(const GS::Array<T> &array) {
+    auto out = std::make_unique<std::vector<T>>();
+    for (const T &v : array) out->push_back(v);
+    return out;
+}
+inline void sameSize(std::size_t keys, std::size_t values) {
+    if (keys != values) throw std::invalid_argument("keys and values differ in length");
 }
 } // namespace arc
 "#;
@@ -644,6 +975,187 @@ mod tests {
         assert_eq!(rust_name("API_Box"), "API_Box");
         assert_eq!(value_name("API_WallID"), "WallID");
         assert_eq!(value_name("APIERR_BADPARS"), "APIERR_BADPARS");
+    }
+
+    #[test]
+    fn chars_are_copied_through_local_strings() {
+        let param = |name: &str, ty: Ty, out| Param {
+            name: name.into(),
+            ty,
+            out,
+            pointer: true,
+            spelling: String::new(),
+        };
+        let model = Model {
+            functions: vec![Function {
+                name: "ACAPI_Test_Chars".into(),
+                params: vec![
+                    param("unId", Ty::CStr, false),
+                    param("legacy", Ty::Null, false),
+                    param("result", Ty::CharBuffer(128), true),
+                ],
+                ret: Ret::ErrorCode,
+                doc: String::new(),
+            }],
+            ..Model::default()
+        };
+        let out = emit(&model);
+        assert!(
+            out.rust.contains(
+                "fn arc_ACAPI_Test_Chars(unId: &str, result: &mut String) -> Result<()>;"
+            )
+        );
+        assert!(
+            out.cpp
+                .contains("::ACAPI_Test_Chars(t0.c_str(), nullptr, t2);")
+        );
+        assert!(out.cpp.contains("char t2[128] = {};"));
+        assert!(
+            out.cpp
+                .contains("a2 = rust::String::lossy(t2, strnlen(t2, sizeof t2));")
+        );
+    }
+
+    #[test]
+    fn allocated_arrays_are_copied_and_freed() {
+        let param = |name: &str, ty, out, spelling: &str| Param {
+            name: name.into(),
+            ty,
+            out,
+            pointer: true,
+            spelling: spelling.into(),
+        };
+        let allocated = |element, handle| Ty::Allocated {
+            element: Box::new(element),
+            handle,
+        };
+        let int = Ty::Scalar(Scalar::Int {
+            bits: 32,
+            signed: true,
+        });
+        let model = Model {
+            functions: vec![
+                Function {
+                    name: "ACAPI_Test_Pointer".into(),
+                    params: vec![param(
+                        "ids",
+                        allocated(Ty::Record("API_Id".into()), false),
+                        true,
+                        "API_Id",
+                    )],
+                    ret: Ret::ErrorCode,
+                    doc: String::new(),
+                },
+                Function {
+                    name: "ACAPI_Test_Handle".into(),
+                    params: vec![
+                        param("values", allocated(int, true), true, "int"),
+                        param("nValues", Ty::Count, false, "int"),
+                    ],
+                    ret: Ret::ErrorCode,
+                    doc: String::new(),
+                },
+            ],
+            ..Model::default()
+        };
+        let out = emit(&model);
+        assert!(
+            out.rust
+                .contains("fn arc_ACAPI_Test_Pointer(ids: Pin<&mut CxxVector<Id>>) -> Result<()>;")
+        );
+        assert!(out.cpp.contains("API_Id *t0 = nullptr;"));
+        assert!(out.cpp.contains("::ACAPI_Test_Pointer(&t0);"));
+        assert!(out.cpp.contains("a0.push_back(t0[k]);"));
+        assert!(
+            out.cpp
+                .contains("BMKillPtr(reinterpret_cast<GSPtr *>(&t0));")
+        );
+        assert!(
+            out.rust
+                .contains("fn arc_ACAPI_Test_Handle(values: &mut Vec<i32>) -> Result<()>;")
+        );
+        assert!(out.cpp.contains("::ACAPI_Test_Handle(&t0, &t1);"));
+        assert!(out.cpp.contains("if (static_cast<std::size_t>(t1) < n)"));
+        assert!(out.cpp.contains("a0.push_back((*t0)[k]);"));
+        assert!(
+            out.cpp
+                .contains("BMKillHandle(reinterpret_cast<GSHandle *>(&t0));")
+        );
+    }
+
+    #[test]
+    fn file_paths_cross_as_strings() {
+        let param = |name: &str, ty, out| Param {
+            name: name.into(),
+            ty,
+            out,
+            pointer: true,
+            spelling: String::new(),
+        };
+        let model = Model {
+            functions: vec![Function {
+                name: "ACAPI_Dialog_Open".into(),
+                params: vec![
+                    param("files", Ty::LocationArray, false),
+                    param("location", Ty::Location, true),
+                ],
+                ret: Ret::ErrorCode,
+                doc: String::new(),
+            }],
+            ..Model::default()
+        };
+        let out = emit(&model);
+        assert!(out.rust.contains(
+            "fn arc_ACAPI_Dialog_Open(files: &Vec<String>, location: &mut String) -> Result<()>;"
+        ));
+        assert!(out.cpp.contains("t0.Push(arc::location(s));"));
+        assert!(out.cpp.contains("IO::Location t1 = arc::location(a1);"));
+        assert!(out.cpp.contains("a1 = arc::path(t1);"));
+    }
+
+    #[test]
+    fn containers_cross_as_parallel_vectors() {
+        let param = |name: &str, shape, out| Param {
+            name: name.into(),
+            ty: Ty::Container(Box::new(shape), "GS::T".into()),
+            out,
+            pointer: true,
+            spelling: String::new(),
+        };
+        let guid = || Box::new(Shape::Value(Ty::Guid));
+        let model = Model {
+            functions: vec![Function {
+                name: "ACAPI_Test_Containers".into(),
+                params: vec![
+                    param(
+                        "colors",
+                        Shape::Table(guid(), Box::new(Shape::GsGuid)),
+                        false,
+                    ),
+                    param(
+                        "tree",
+                        Shape::Table(guid(), Box::new(Shape::Array(guid()))),
+                        true,
+                    ),
+                ],
+                ret: Ret::ErrorCode,
+                doc: String::new(),
+            }],
+            ..Model::default()
+        };
+        let out = emit(&model);
+        assert!(out.rust.contains(
+            "fn arc_ACAPI_Test_Containers(colors_keys: &Vec<ArcGuid>, colors_values: &Vec<ArcGuid>, tree_keys: &mut Vec<ArcGuid>, tree_values_sizes: &mut Vec<u32>, tree_values: &mut Vec<ArcGuid>) -> Result<()>;"
+        ));
+        assert!(
+            out.cpp
+                .contains("t0.Add(arc::toApi(a0_0[n]), APIGuid2GSGuid(arc::toApi(a0_1[n])));")
+        );
+        assert!(
+            out.cpp
+                .contains("a1_1.push_back(arc::deref(v.value).GetSize());")
+        );
+        assert!(out.cpp.contains("a1_2.push_back(arc::fromApi(v1));"));
     }
 
     #[test]

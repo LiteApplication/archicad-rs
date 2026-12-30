@@ -44,10 +44,50 @@ pub enum Ty {
     Scalar(Scalar),
     Guid,
     UniString,
+    /// An `IO::Location`, passed as its path.
+    Location,
     /// An `API_*` struct or union, opaque on the Rust side.
     Record(String),
     GuidArray,
+    LocationArray,
     RecordArray(String),
+    /// A `const char *` input string.
+    CStr,
+    /// Any other GS container, or `std::optional`, with its C++ spelling.
+    Container(Box<Shape>, String),
+    /// A `char *` the callee fills, with the size of the buffer to pass.
+    CharBuffer(usize),
+    /// A legacy `char *` left null in favor of its Unicode sibling; not part of the wrapper.
+    Null,
+    /// An array of structs or numbers the DevKit allocates and the wrapper frees: `T **`, or
+    /// `T ***` for a handle.
+    Allocated {
+        element: Box<Ty>,
+        handle: bool,
+    },
+    /// The length of the [`Ty::Allocated`] array; not part of the wrapper.
+    Count,
+}
+
+/// The contents of a container, which crosses as parallel vectors.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    /// A scalar, a GUID, a string or a record.
+    Value(Ty),
+    /// A `GS::Guid`, which Rust sees as any other GUID.
+    GsGuid,
+    Pair(Box<Shape>, Box<Shape>),
+    Array(Box<Shape>),
+    /// `GS::ArrayFB`, with its capacity.
+    Fixed(Box<Shape>, usize),
+    Table(Box<Shape>, Box<Shape>),
+    Optional(Box<Shape>),
+}
+
+impl Shape {
+    pub fn is_value(&self) -> bool {
+        matches!(self, Shape::Value(_) | Shape::GsGuid)
+    }
 }
 
 #[derive(Debug, Clone)]
