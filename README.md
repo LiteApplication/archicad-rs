@@ -14,7 +14,7 @@ The library has its own version; your Archicad version is a feature. Enable exac
 
 ```toml
 [dependencies]
-archicad = { version = "0.3", features = ["v30"] }
+archicad = { version = "0.4", features = ["v30"] }
 ```
 
 | Feature | Archicad | DevKit | Generated functions | Skipped |
@@ -260,7 +260,7 @@ conversion. `coverage.txt` in the build output lists every function the generato
 30.3000) and why, including ones that the hand-written modules above wrap. To add one, write it in
 C++ under `archicad/cpp` and declare it in the matching bridge.
 
-**Testing:** every example builds for Archicad 25 to 30, but much of what 0.3 added has not yet been
+**Testing:** every example builds for Archicad 25 to 30, but much of what 0.3 and 0.4 added has not yet been
 exercised inside Archicad. Try it on a copy of a project first.
 
 **About safety:** the wrappers never expose raw pointers, but the generator infers from C++
@@ -279,7 +279,7 @@ show only their C++ name. Mentions of other functions, types and constants are l
 scripts/release.py check              # new DevKits vs. the ones pinned
 scripts/release.py update             # pin the latest ones
 scripts/release.py verify             # tests, and every example for every version
-scripts/release.py version 0.3.0
+scripts/release.py version 0.4.0
 scripts/release.py publish            # dry run
 scripts/release.py publish --execute  # upload (cannot be undone)
 ```

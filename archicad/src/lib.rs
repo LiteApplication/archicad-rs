@@ -7,7 +7,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! archicad = { version = "0.3", features = ["v30"] }
+//! archicad = { version = "0.4", features = ["v30"] }
 //! ```
 //!
 //! | Feature | Archicad | DevKit |
@@ -39,7 +39,7 @@
 //! v29 = ["archicad/v29"]
 //!
 //! [dependencies]
-//! archicad = "0.3"
+//! archicad = "0.4"
 //! ```
 //!
 //! # Layers
