@@ -5,11 +5,11 @@ exclude = ["examples"]
 
 [workspace.package]
 # The version of this library. Archicad versions are chosen with features.
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/LiteApplication/archicad-rs"
 readme = "README.md"
 
 [workspace.dependencies]
-archicad-codegen = { path = "archicad-codegen", version = "=0.2.0" }
+archicad-codegen = { path = "archicad-codegen", version = "=0.3.0" }
