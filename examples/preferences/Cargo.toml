@@ -1,0 +1,21 @@
+[package]
+name = "example-preferences"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Preferences Example"
+description = "Data the add-on keeps between sessions"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 20
+menu = [
+    { id = "count", label = "Count this run" },
+    { id = "reset", label = "Reset the count" },
+]

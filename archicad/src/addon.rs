@@ -169,6 +169,7 @@ pub(crate) fn arc_on_unload() {
         addon.unload();
         Ok(())
     });
+    crate::dialogs::shutdown();
     // After `unload`, so that it can still hear events.
     crate::events::shutdown();
 }

@@ -56,6 +56,69 @@ pub(crate) mod ffi {
             level: f64,
             story: f64,
         ) -> Result<ArcGuid>;
+        fn arc_create_slab(
+            points: &[f64],
+            thickness: f64,
+            level: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_beam(
+            x1: f64,
+            y1: f64,
+            x2: f64,
+            y2: f64,
+            level: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_roof(
+            points: &[f64],
+            slope: f64,
+            overhang: f64,
+            level: f64,
+            thickness: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_zone(
+            x: f64,
+            y: f64,
+            points: &[f64],
+            name: &str,
+            number: &str,
+            height: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_line(x1: f64, y1: f64, x2: f64, y2: f64, story: f64) -> Result<ArcGuid>;
+        fn arc_create_polyline(points: &[f64], story: f64) -> Result<ArcGuid>;
+        fn arc_create_arc(
+            circle: bool,
+            x: f64,
+            y: f64,
+            radius: f64,
+            begin: f64,
+            end: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_fill(points: &[f64], story: f64) -> Result<ArcGuid>;
+        fn arc_create_text(
+            x: f64,
+            y: f64,
+            content: &str,
+            size: f64,
+            angle: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_opening(
+            door: bool,
+            wall: &ArcGuid,
+            name: &str,
+            position: f64,
+            width: f64,
+            height: f64,
+            sill: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_group(guids: &[ArcGuid]) -> Result<ArcGuid>;
+        fn arc_set_tag(guid: &ArcGuid, tag: &str) -> Result<()>;
+        fn arc_tag(guid: &ArcGuid) -> Result<String>;
         fn arc_undoable(name: &str, action: &mut UndoAction) -> Result<()>;
         fn arc_selection() -> Result<Vec<ArcGuid>>;
         fn arc_elements(type_id: i32) -> Result<Vec<ArcGuid>>;

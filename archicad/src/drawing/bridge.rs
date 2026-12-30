@@ -37,6 +37,12 @@ pub(super) mod ffi {
         type ArcGuid = crate::Guid;
 
         fn arc_drawing_element(guid: &ArcGuid) -> Result<Vec<RawPrimitive>>;
+        fn arc_drawing_element_with(
+            guid: &ArcGuid,
+            dont_clip: bool,
+            all_stories: bool,
+        ) -> Result<Vec<RawPrimitive>>;
+        fn arc_drawing_library_part(index: i32, instance: &ArcGuid) -> Result<Vec<RawPrimitive>>;
         fn arc_drawing_story_levels() -> Result<Vec<RawPrimitive>>;
         fn arc_drawing_grid_lines() -> Result<Vec<RawGridLine>>;
         fn arc_drawing_room_reductions(zone: &ArcGuid) -> Result<Vec<RawReduction>>;

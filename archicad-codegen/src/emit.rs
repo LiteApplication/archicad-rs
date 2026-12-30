@@ -210,6 +210,7 @@ fn param_types(ty: &Ty, out: bool) -> (String, String) {
         },
         Ty::Container(..) => unreachable!("spread over several parameters"),
         Ty::Null | Ty::Count => unreachable!("has no parameter in the wrapper"),
+        Ty::OptionalScalar(_) => unreachable!("spread over two parameters"),
     };
     (rust, cpp)
 }
@@ -347,6 +348,25 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
             call.push(format!("&t{i}"));
             continue;
         }
+        if let Ty::OptionalScalar(s) = &p.ty {
+            let has = unique(ident(&format!("has_{}", p.name)), &mut used);
+            rust_params.push(format!("{has}: bool"));
+            rust_params.push(format!(
+                "{}: {}",
+                unique(ident(&p.name), &mut used),
+                s.rust()
+            ));
+            cpp_params.push(format!("bool a{i}_0"));
+            cpp_params.push(format!("{} a{i}_1", s.cpp()));
+            writeln!(
+                before,
+                "    const {0} t{i} = static_cast<{0}>(a{i}_1);",
+                p.spelling
+            )
+            .unwrap();
+            call.push(format!("a{i}_0 ? &t{i} : nullptr"));
+            continue;
+        }
         if let Ty::Container(shape, spelling) = &p.ty {
             writeln!(before, "    {spelling} t{i};").unwrap();
             call.push(format!("{}t{i}", if p.pointer { "&" } else { "" }));
@@ -426,10 +446,8 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                 if p.out {
                     writeln!(after, "    a{i} = static_cast<{}>({t});", s.cpp()).unwrap();
                 }
-                local(format!(
-                    "{constness}{0} {t} = static_cast<{0}>(a{i});",
-                    p.spelling
-                ))
+                // Not const: some inputs are declared as plain pointers.
+                local(format!("{0} {t} = static_cast<{0}>(a{i});", p.spelling))
             }
             Ty::Scalar(Scalar::Enum(en)) => format!("static_cast<{en}>(a{i})"),
             Ty::Scalar(_) => format!("a{i}"),
@@ -437,7 +455,7 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                 if p.out {
                     writeln!(after, "    a{i} = arc::fromApi({t});").unwrap();
                 }
-                local(format!("{constness}API_Guid {t} = arc::toApi(a{i});"))
+                local(format!("API_Guid {t} = arc::toApi(a{i});"))
             }
             Ty::UniString => {
                 if p.out {
@@ -459,7 +477,9 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                 local(format!("char {t}[{size}] = {{}};"));
                 t.clone()
             }
-            Ty::Container(..) | Ty::Null | Ty::Count => unreachable!("skipped above"),
+            Ty::Container(..) | Ty::OptionalScalar(_) | Ty::Null | Ty::Count => {
+                unreachable!("skipped above")
+            }
             Ty::Allocated { handle, .. } => {
                 let (stars, data, size, kill) = if *handle {
                     (
@@ -555,6 +575,11 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                     format!("UniquePtr<CxxVector<{}>>", rust_name(r)),
                     format!("std::unique_ptr<std::vector<::{r}>>"),
                     "arc::toVector(r)".into(),
+                ),
+                Ty::Record(r) => (
+                    format!("UniquePtr<{}>", rust_name(r)),
+                    format!("std::unique_ptr<::{r}>"),
+                    format!("std::make_unique<::{r}>(r)"),
                 ),
                 _ => ("String".into(), "rust::String".into(), "arc::str(r)".into()),
             };
@@ -741,7 +766,8 @@ fn wrap_record(e: &mut Emitter, r: &Record, in_arrays: bool) {
                 | Ty::Container(..)
                 | Ty::Null
                 | Ty::Allocated { .. }
-                | Ty::Count,
+                | Ty::Count
+                | Ty::OptionalScalar(_),
             ) => {
                 unreachable!("handled above or never parsed")
             }
@@ -1156,6 +1182,47 @@ mod tests {
                 .contains("a1_1.push_back(arc::deref(v.value).GetSize());")
         );
         assert!(out.cpp.contains("a1_2.push_back(arc::fromApi(v1));"));
+    }
+
+    #[test]
+    fn single_values_are_passed_by_address() {
+        let param = |name: &str, ty, out, spelling: &str| Param {
+            name: name.into(),
+            ty,
+            out,
+            pointer: true,
+            spelling: spelling.into(),
+        };
+        let int = Scalar::Int {
+            bits: 32,
+            signed: true,
+        };
+        let model = Model {
+            functions: vec![Function {
+                name: "ACAPI_Test_Single".into(),
+                params: vec![
+                    param("type", Ty::OptionalScalar(int.clone()), false, "API_Type"),
+                    param("flags", Ty::Scalar(int), false, "int"),
+                ],
+                ret: Ret::Value(Ty::Record("API_Index".into())),
+                doc: String::new(),
+            }],
+            ..Model::default()
+        };
+        let out = emit(&model);
+        assert!(out.rust.contains(
+            "fn arc_ACAPI_Test_Single(has_type: bool, type_: i32, flags: i32) -> Result<UniquePtr<Index>>;"
+        ));
+        assert!(
+            out.cpp
+                .contains("const API_Type t0 = static_cast<API_Type>(a0_1);")
+        );
+        assert!(out.cpp.contains("int t1 = static_cast<int>(a1);"));
+        assert!(
+            out.cpp
+                .contains("::ACAPI_Test_Single(a0_0 ? &t0 : nullptr, &t1);")
+        );
+        assert!(out.cpp.contains("return std::make_unique<::API_Index>(r);"));
     }
 
     #[test]

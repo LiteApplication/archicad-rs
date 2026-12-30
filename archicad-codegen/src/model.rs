@@ -67,6 +67,8 @@ pub enum Ty {
     },
     /// The length of the [`Ty::Allocated`] array; not part of the wrapper.
     Count,
+    /// An input passed by address that may be left out (a null pointer).
+    OptionalScalar(Scalar),
 }
 
 /// The contents of a container, which crosses as parallel vectors.

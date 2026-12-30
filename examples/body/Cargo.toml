@@ -1,0 +1,21 @@
+[package]
+name = "example-body"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Body Example"
+description = "Building 3D solids and placing them as morphs"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 22
+menu = [
+    { id = "box", label = "Place a box" },
+    { id = "pyramid", label = "Place a pyramid" },
+]

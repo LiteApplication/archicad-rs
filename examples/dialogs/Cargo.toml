@@ -1,0 +1,21 @@
+[package]
+name = "example-dialogs"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Dialogs Example"
+description = "A modal dialog with input fields and a palette with buttons"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 23
+menu = [
+    { id = "dialog", label = "Create a wall..." },
+    { id = "palette", label = "Show the palette" },
+]

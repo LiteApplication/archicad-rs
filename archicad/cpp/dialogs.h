@@ -1,0 +1,10 @@
+#pragma once
+#include "cpp/common.h"
+
+struct ArcField;
+
+std::int32_t arc_dialogs_modal(rust::Str title, rust::Slice<ArcField> fields,
+                               rust::Slice<const rust::String> buttons);
+std::int32_t arc_dialogs_palette(rust::Str title, rust::Slice<const rust::String> buttons);
+void arc_dialogs_hide(rust::Str title);
+void arc_dialogs_close_all();

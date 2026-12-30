@@ -88,6 +88,93 @@ const CHARS: &[(&str, &str, Chars)] = &[
     ),
 ];
 
+/// What a pointer to a single value stands for, which its type does not say.
+#[derive(Clone, Copy)]
+enum Single {
+    /// An input, even where the pointer is not `const`.
+    In,
+    /// An output.
+    Out,
+    /// An input that a null pointer leaves out.
+    Optional,
+    /// Left null in favor of the function dedicated to it.
+    Unused,
+}
+
+/// The pointers documented to mean one value: (function, parameter, meaning). Without an
+/// entry, a pointer to a number is only taken as one if its name looks singular and it is
+/// written by the callee.
+const SINGLE: &[(&str, &str, Single)] = &[
+    (
+        "ACAPI_AddOnObject_ExistsObject",
+        "objectExists",
+        Single::Out,
+    ),
+    ("ACAPI_Drawing_CheckDrawingStatus", "guid", Single::In),
+    ("ACAPI_Drawing_CheckDrawingStatus", "status", Single::Out),
+    (
+        "ACAPI_Element_CalcCoreOffsetToSideOffset",
+        "coreOffset",
+        Single::In,
+    ),
+    (
+        "ACAPI_Element_CalcSideOffsetToCoreOffset",
+        "sideOffset",
+        Single::In,
+    ),
+    ("ACAPI_Element_ElemHasVisibleSkin", "structure", Single::In),
+    ("ACAPI_Element_SolidLink_GetFlags", "linkFlags", Single::Out),
+    ("ACAPI_ElementLink_GetLinkFlags", "linkFlags", Single::Out),
+    (
+        "ACAPI_GraphicalOverride_EnableRenovationOverride",
+        "newOverrideVal",
+        Single::In,
+    ),
+    (
+        "ACAPI_GraphicalOverride_EnableVisualOverride",
+        "newOverrideVal",
+        Single::In,
+    ),
+    (
+        "ACAPI_HierarchicalEditing_GetHierarchicalElementOwner",
+        "hierarchicalOwnerType",
+        Single::In,
+    ),
+    ("ACAPI_Hotlink_GetHotlinkNodes", "type", Single::Optional),
+    (
+        "ACAPI_Hotlink_GetHotlinkNodes",
+        "enableUnplaced",
+        Single::In,
+    ),
+    ("ACAPI_Hotlink_GetHotlinkRootNodeGuid", "type", Single::In),
+    (
+        "ACAPI_LibraryManagement_CopyFilesIntoLibrary",
+        "overwriteIfExists",
+        Single::In,
+    ),
+    (
+        "ACAPI_LibraryManagement_GetLibPartOrigLocation",
+        "libItemIndex",
+        Single::In,
+    ),
+    ("ACAPI_MenuItem_GetMenuItemFlags", "itemFlags", Single::Out),
+    ("ACAPI_MenuItem_SetMenuItemFlags", "itemFlags", Single::In),
+    // An empty string would overwrite the text; `set_menu_item_text` does that job.
+    (
+        "ACAPI_MenuItem_SetMenuItemFlags",
+        "menuItemText",
+        Single::Unused,
+    ),
+    (
+        "ACAPI_Navigator_DeleteNavigatorView",
+        "silentMode",
+        Single::In,
+    ),
+];
+
+/// Structs a `std::vector` can be filled with: they own no memory, so copies are safe.
+const VECTOR_RECORDS: &[&str] = &["API_PropertyObjectRefType"];
+
 /// The `T **` and `T ***` parameters the DevKit allocates, and whose length and disposal are
 /// known: (function, parameter, parameter holding the length). Without one, the length is
 /// that of the allocated block. Any other keeps its function skipped.
@@ -125,6 +212,11 @@ const ARRAYS: &[(&str, &str, Option<&str>)] = &[
         "ACAPI_LibraryPart_GetSectionList",
         "sections",
         Some("nSection"),
+    ),
+    (
+        "ACAPI_LibraryPart_GetHotspots",
+        "hotspots",
+        Some("nHotspots"),
     ),
     ("ACAPI_ModelAccess_DecomposePgon", "cpoly", None),
     ("ACAPI_Polygon_TriangulatePoly", "coords", None),
@@ -283,6 +375,8 @@ impl<'tu> Parser<'tu> {
                 Some(ty @ (Ty::Scalar(_) | Ty::Guid | Ty::UniString | Ty::RecordArray(_))) => {
                     Ret::Value(ty)
                 }
+                // A class since Archicad 27, with nothing to release.
+                Some(Ty::Record(r)) if r == "API_AttributeIndex" => Ret::Value(Ty::Record(r)),
                 _ => return Err(format!("returns {}", result.get_display_name())),
             }
         };
@@ -301,6 +395,7 @@ impl<'tu> Parser<'tu> {
             }
             match self
                 .chars(ty, name, &param_name)
+                .or_else(|| self.single(ty, name, &param_name))
                 .or_else(|| self.array(ty, name, &param_name))
                 .or_else(|| self.param(ty, &param_name))
             {
@@ -361,6 +456,50 @@ impl<'tu> Parser<'tu> {
             out,
             pointer: true,
             spelling: element.get_canonical_type().get_display_name(),
+        })
+    }
+
+    /// A pointer listed in [`SINGLE`].
+    fn single(&mut self, ty: Type<'tu>, function: &str, name: &str) -> Option<Param> {
+        let canonical = ty.get_canonical_type();
+        // A reference is not passed by address.
+        if canonical.get_kind() != TypeKind::Pointer {
+            return None;
+        }
+        let pointee = canonical.get_pointee_type()?;
+        let &(.., single) = SINGLE.iter().find(|s| s.0 == function && s.1 == name)?;
+        if matches!(single, Single::Unused) {
+            return Some(Param {
+                name: name.to_owned(),
+                ty: Ty::Null,
+                out: false,
+                pointer: true,
+                spelling: String::new(),
+            });
+        }
+        let value = self.value(pointee)?;
+        let spelling = match &value {
+            Ty::Scalar(Scalar::Enum(e)) => e.clone(),
+            _ => pointee
+                .get_canonical_type()
+                .get_display_name()
+                .trim_start_matches("const ")
+                .to_owned(),
+        };
+        let (ty, out) = match (single, value) {
+            (Single::In, value @ (Ty::Scalar(_) | Ty::Guid)) => (value, false),
+            (Single::Out, value @ (Ty::Scalar(_) | Ty::Guid)) if !pointee.is_const_qualified() => {
+                (value, true)
+            }
+            (Single::Optional, Ty::Scalar(s)) => (Ty::OptionalScalar(s), false),
+            _ => return None,
+        };
+        Some(Param {
+            name: name.to_owned(),
+            ty,
+            out,
+            pointer: true,
+            spelling,
         })
     }
 
@@ -440,7 +579,11 @@ impl<'tu> Parser<'tu> {
     /// A container of representable types. Only flat ones can be passed in.
     fn container(&mut self, ty: Type<'tu>, out: bool) -> Option<Ty> {
         let canonical = ty.get_canonical_type();
-        let shape = self.shape(canonical)?;
+        let shape = match self.std_vector(canonical) {
+            Some(shape) if out => shape,
+            Some(_) => return None,
+            None => self.shape(canonical)?,
+        };
         let readable = match &shape {
             Shape::Array(e) => e.is_value(),
             Shape::Table(k, v) => k.is_value() && v.is_value(),
@@ -455,6 +598,30 @@ impl<'tu> Parser<'tu> {
             .trim_start_matches("const ")
             .to_owned();
         Some(Ty::Container(Box::new(shape), cpp))
+    }
+
+    /// A `std::vector` the callee fills. It reads like a `GS::Array`, but cannot be nested
+    /// or passed in.
+    fn std_vector(&mut self, ty: Type<'tu>) -> Option<Shape> {
+        if ty.get_kind() != TypeKind::Record {
+            return None;
+        }
+        let name = qualified(&ty.get_declaration()?);
+        if !(name.starts_with("std::") && name.ends_with("::vector")) {
+            return None;
+        }
+        let element = ty
+            .get_template_argument_types()?
+            .first()
+            .copied()
+            .flatten()?;
+        let value = self.value(element)?;
+        let supported = match &value {
+            Ty::Scalar(_) | Ty::Guid => true,
+            Ty::Record(r) => VECTOR_RECORDS.contains(&r.as_str()),
+            _ => false,
+        };
+        supported.then(|| Shape::Array(Box::new(Shape::Value(value))))
     }
 
     fn shape(&mut self, ty: Type<'tu>) -> Option<Shape> {

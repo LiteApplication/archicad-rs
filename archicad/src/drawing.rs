@@ -153,6 +153,50 @@ pub fn of_element(guid: Guid) -> Result<Vec<Primitive>> {
     }
 }
 
+/// How [`of_element_with`] draws an element.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ShapeOptions {
+    /// Passed on as the DevKit's `dontClip`.
+    pub dont_clip: bool,
+    /// Draw as on every story rather than only the current one (`allStories`).
+    pub all_stories: bool,
+}
+
+/// Like [`of_element`], with control over clipping and stories.
+pub fn of_element_with(guid: Guid, options: ShapeOptions) -> Result<Vec<Primitive>> {
+    #[cfg(archicad_native)]
+    {
+        Ok(convert(bridge::ffi::arc_drawing_element_with(
+            &guid,
+            options.dont_clip,
+            options.all_stories,
+        )?))
+    }
+    #[cfg(not(archicad_native))]
+    {
+        Err(Error::NoHost)
+    }
+}
+
+/// How a library part looks on the floor plan, given its library index. With the `instance` of
+/// a placed element its parameters are used, otherwise the part's default ones.
+///
+/// Only parts that can be placed on the floor plan can be drawn: objects, lamps, doors,
+/// windows, zone stamps and symbol labels.
+pub fn of_library_part(index: i32, instance: Option<Guid>) -> Result<Vec<Primitive>> {
+    #[cfg(archicad_native)]
+    {
+        Ok(convert(bridge::ffi::arc_drawing_library_part(
+            index,
+            &instance.unwrap_or(Guid::NULL),
+        )?))
+    }
+    #[cfg(not(archicad_native))]
+    {
+        Err(Error::NoHost)
+    }
+}
+
 /// The story level lines of the section or elevation in the current window.
 pub fn story_levels() -> Result<Vec<Primitive>> {
     #[cfg(archicad_native)]

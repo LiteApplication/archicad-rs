@@ -1,0 +1,23 @@
+[package]
+name = "example-callbacks"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Callbacks Example"
+description = "Add-on objects, attribute lists and drawing primitives"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 26
+menu = [
+    { id = "layers", label = "List the layers" },
+    { id = "visit", label = "Count the visits" },
+    { id = "forget", label = "Forget the visits" },
+    { id = "lines", label = "Count the lines of the selection" },
+]

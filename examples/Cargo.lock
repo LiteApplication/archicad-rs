@@ -10,7 +10,7 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "archicad"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "archicad-codegen",
  "cc",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "archicad-codegen"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clang",
 ]
@@ -168,6 +168,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "example-body"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
+name = "example-callbacks"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
+name = "example-commands"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
 name = "example-create"
 version = "0.1.0"
 dependencies = [
@@ -175,7 +196,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "example-custom_element"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
+name = "example-dialogs"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
 name = "example-element"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
+name = "example-elements_new"
 version = "0.1.0"
 dependencies = [
  "archicad",
@@ -204,6 +246,13 @@ dependencies = [
 
 [[package]]
 name = "example-popup"
+version = "0.1.0"
+dependencies = [
+ "archicad",
+]
+
+[[package]]
+name = "example-preferences"
 version = "0.1.0"
 dependencies = [
  "archicad",

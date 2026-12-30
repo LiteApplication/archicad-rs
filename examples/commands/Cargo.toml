@@ -1,0 +1,21 @@
+[package]
+name = "example-commands"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "JSON Commands Example"
+description = "Commands for scripts, and running Archicad's JSON commands"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 21
+menu = [
+    { id = "product", label = "Product info through JSON" },
+    { id = "count", label = "Run our own command" },
+]

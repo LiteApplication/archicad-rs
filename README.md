@@ -10,17 +10,17 @@ The library has its own version; your Archicad version is a feature. Enable exac
 
 ```toml
 [dependencies]
-archicad = { version = "0.2", features = ["v30"] }
+archicad = { version = "0.3", features = ["v30"] }
 ```
 
 | Feature | Archicad | DevKit | Generated functions | Skipped |
 |---|---|---|---|---|
-| `v30` | 30 | 30.3000 | 711 | 161 |
-| `v29` | 29 | 29.3100 | 695 | 154 |
-| `v28` | 28 | 28.4001 | 701 | 154 |
-| `v27` | 27 | 27.6003 | 710 | 152 |
-| `v26` | 26 | 26.7000 | 359 | 105 |
-| `v25` | 25 | 25.7000 | 357 | 101 |
+| `v30` | 30 | 30.3000 | 735 | 137 |
+| `v29` | 29 | 29.3100 | 715 | 134 |
+| `v28` | 28 | 28.4001 | 721 | 134 |
+| `v27` | 27 | 27.6003 | 730 | 132 |
+| `v26` | 26 | 26.7000 | 361 | 103 |
+| `v25` | 25 | 25.7000 | 359 | 99 |
 
 Archicad 25 and 26 have an older API with fewer typed functions. Names and signatures in
 `archicad::api` differ between Archicad versions, as they do in C++. To build one add-on for several
@@ -87,10 +87,53 @@ set `menu-title` there to use another menu bar entry.
 | Offer up to three buttons | `choose("Title", "Text", &["A", "B"])?` |
 | Write to the report window | `report!("...")` |
 | Change the model in one undo step | `undoable!("Name", { ... })` |
-| Create elements | `create!(Wall { .. })`, `create!(Column { .. })`, `create!(Object { .. })` |
+| Create elements | `create!(Wall { .. })`, `create!(Slab { .. })` and so on, see [below](#creating-elements) |
+| Ask for several values at once | `dialogs::Dialog` |
 
 For anything beyond these, implement `archicad::Addon` yourself (it also has `load` and `unload`)
 and register it with `addon!`.
+
+## Creating elements
+
+Walls, columns, beams, slabs, roofs, zones, windows, doors, library objects, and 2D lines,
+polylines, arcs, circles, fills and texts. Call them inside `undoable`; anything you leave out comes
+from the tool's settings.
+
+```rust
+create!(Slab { outline: vec![(0.0, 0.0), (5.0, 0.0), (5.0, 4.0)], thickness: 0.25 })?;
+```
+
+`archicad::body::Body` builds a solid from vertices and faces and places it as a Morph
+(`examples/body`).
+
+Add-ons cannot add element types of their own to Archicad. To make something that behaves like one,
+build it from native elements and use `composite::group` and `composite::set_tag`
+(`examples/custom_element`), or write a GDL library part and place it as an `Object`.
+
+## Dialogs and palettes
+
+`archicad::dialogs` builds windows in code, without resource files.
+
+```rust
+let answer = Dialog::new("New wall").number("Height", 3.0).checkbox("Flipped", false).show()?;
+Palette::new("Tools")
+    .button("Count", || archicad::alert!("Selection", "{}", archicad::selection()?.len()))
+    .show()?;
+```
+
+A cancelled dialog returns `None`. A palette stays open while you work; wrap model changes made from
+its buttons in `undoable`.
+
+## JSON commands
+
+`archicad::commands::Command` offers your own commands to scripts through Archicad's JSON interface
+(`API.ExecuteAddOnCommand`), and `commands::execute` runs Archicad's commands from Rust (Archicad 29
+and later). JSON is passed as text.
+
+## Keeping data
+
+`archicad::preferences` keeps a block of bytes for your add-on between sessions, with a version
+number for its layout. `archicad::callbacks::objects` stores named bytes inside the project file.
 
 ## Events
 
@@ -138,14 +181,27 @@ are queued and delivered after it returns.
 | `examples/project` | Stories and layers |
 | `examples/properties` | Reading and writing element properties |
 | `examples/events` | Notifications, input previews, drawing primitives, a custom window |
+| `examples/elements_new` | Creating slabs, beams, roofs, zones, windows, doors and 2D elements |
+| `examples/custom_element` | A "custom element type" made of grouped and tagged elements |
+| `examples/body` | Building solids and placing them as Morphs |
+| `examples/dialogs` | Modal dialogs and a palette |
+| `examples/commands` | Offering and calling JSON commands |
+| `examples/preferences` | Keeping settings between sessions |
+| `examples/callbacks` | Add-on objects, listing attributes, shape primitives |
 | `examples/hello` | The generated `archicad::api` |
 
 | module | for |
 |--------|-----|
-| `archicad::drawing` | the 2D primitives of elements, story level lines, grid lines, zone reductions |
+| `archicad::body` | 3D solids, placed as Morphs |
+| `archicad::callbacks` | listing attributes, commands without an undo step, add-on objects |
+| `archicad::commands` | JSON commands |
+| `archicad::composite` | grouping and tagging elements |
+| `archicad::dialogs` | modal dialogs and palettes |
+| `archicad::drawing` | the 2D primitives of elements and library parts, story level lines, grid lines, zone reductions |
 | `archicad::element` | reading, moving, resizing and selecting existing elements |
 | `archicad::events` | notifications and custom windows |
 | `archicad::input` | letting the user click points and elements, with previews |
+| `archicad::preferences` | settings kept between sessions |
 | `archicad::project` | stories and layers |
 | `archicad::properties` | built-in and user-defined properties |
 
@@ -156,11 +212,12 @@ cd examples/create && cargo build-extension-win   # examples/target/archicad/<ve
 ## What is covered
 
 - **Core** (`archicad::*`): lifecycle, menu, message boxes, report window, selection, listing,
-  creating (walls, columns, objects) and deleting elements, undo steps.
+  creating and deleting elements, undo steps.
+- **UI and data**: dialogs, palettes, JSON commands, preferences, add-on objects, Morph bodies.
 - **Callbacks**: event notifications (`archicad::events`), input previews (`archicad::input`) and the
   DevKit functions that report drawing data through a callback (`archicad::drawing`).
 - **Generated** (`archicad::api`): wrappers made from the DevKit headers at build time. On 30.3000:
-  711 functions and 369 structs. `api::element::get`, `api::enums`, and so on.
+  735 functions and 372 structs. `api::element::get`, `api::enums`, and so on.
   The `API_` prefix is dropped from names (`API_Elem_Head` is `api::Elem_Head`), except where
   the rest would not be a name (`API_3D…`, `API_Box`).
   Put code that uses them inside `archicad::native_only! { }`.
@@ -178,14 +235,17 @@ How C++ types appear in `archicad::api`:
 
 Only the cases whose encoding, length and ownership are known are wrapped.
 
-**Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct fields of those kinds
-(including file paths);
-custom dialogs with input fields and palettes (`DG`); other element types to create; custom JSON
-commands; pet palettes (they need icon resources); and the handlers for file types, settings pages,
-property and classification visibility, publishing and data conversion. `coverage.txt` in the build
-output lists every function the generator skipped (161 on 30.3000) and why, including the callback
-ones that the hand-written modules above wrap. To add one, write it in `archicad/cpp/shim.cpp` and declare it in
-`archicad/src/native.rs`.
+**Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct
+fields of those kinds (including file paths); docked palettes, list boxes and other dialog controls
+beyond those above; creating meshes, shells, stairs, railings, curtain walls, skylights, labels and
+dimensions; holes and curved edges in outlines; pet palettes (they need icon resources); and the
+handlers for file types, settings pages, property and classification visibility, publishing and data
+conversion. `coverage.txt` in the build output lists every function the generator skipped (137 on
+30.3000) and why, including ones that the hand-written modules above wrap. To add one, write it in
+C++ under `archicad/cpp` and declare it in the matching bridge.
+
+**Testing:** every example builds for Archicad 25 to 30, but much of what 0.3 added has not yet been
+exercised inside Archicad. Try it on a copy of a project first.
 
 **About safety:** the wrappers never expose raw pointers, but the generator infers from C++
 signatures whether a pointer means one value or an array. It errs towards skipping; it cannot
@@ -203,7 +263,7 @@ show only their C++ name. Mentions of other functions, types and constants are l
 scripts/release.py check              # new DevKits vs. the ones pinned
 scripts/release.py update             # pin the latest ones
 scripts/release.py verify             # tests, and every example for every version
-scripts/release.py version 0.2.0
+scripts/release.py version 0.3.0
 scripts/release.py publish            # dry run
 scripts/release.py publish --execute  # upload (cannot be undone)
 ```

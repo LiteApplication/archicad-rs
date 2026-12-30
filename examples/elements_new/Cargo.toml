@@ -1,0 +1,23 @@
+[package]
+name = "example-elements_new"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "New Elements Example"
+description = "Slabs, roofs, openings, beams, zones and 2D elements"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 24
+menu = [
+    { id = "house", label = "Create a small house..." },
+    { id = "frame", label = "Create a frame..." },
+    { id = "zone", label = "Zone the room..." },
+    { id = "drawing", label = "Draw 2D elements..." },
+]

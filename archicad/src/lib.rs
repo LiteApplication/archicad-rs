@@ -7,7 +7,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! archicad = { version = "0.2", features = ["v30"] }
+//! archicad = { version = "0.3", features = ["v30"] }
 //! ```
 //!
 //! | Feature | Archicad | DevKit |
@@ -39,7 +39,7 @@
 //! v29 = ["archicad/v29"]
 //!
 //! [dependencies]
-//! archicad = "0.2"
+//! archicad = "0.3"
 //! ```
 //!
 //! # Layers
@@ -80,11 +80,16 @@ macro_rules! native {
 }
 
 mod addon;
+pub mod body;
+pub mod callbacks;
+pub mod commands;
 mod create;
+pub mod dialogs;
 pub mod drawing;
 pub mod element;
 pub mod events;
 pub mod input;
+pub mod preferences;
 pub mod project;
 pub mod properties;
 
@@ -97,7 +102,11 @@ mod native;
 pub use addon::Addon;
 #[doc(hidden)]
 pub use addon::declares_menu_id as __declares_menu_id;
-pub use create::{Column, Object, Wall};
+pub use create::composite;
+pub use create::{
+    Arc, Beam, Circle, Column, Door, Fill, Line, Object, Polyline, Roof, Slab, Text, Wall, Window,
+    Zone,
+};
 pub use error::{Error, Result};
 pub use guid::Guid;
 

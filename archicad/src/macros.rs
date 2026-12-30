@@ -92,8 +92,9 @@ macro_rules! undoable {
     };
 }
 
-/// Creates a [`Wall`](crate::Wall), [`Column`](crate::Column) or [`Object`](crate::Object),
-/// naming only what you care about: `create!(Wall { to: (5.0, 0.0), height: 3.0 })`.
+/// Creates an element of one of the types in the crate root, such as [`Wall`](crate::Wall)
+/// or [`Slab`](crate::Slab), naming only what you care about:
+/// `create!(Wall { to: (5.0, 0.0), height: 3.0 })`.
 #[macro_export]
 macro_rules! create {
     ($kind:ident { $($field:ident: $value:expr),* $(,)? }) => {{

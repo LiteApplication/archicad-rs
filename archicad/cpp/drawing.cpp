@@ -156,6 +156,31 @@ rust::Vec<RawPrimitive> arc_drawing_element(const ArcGuid &guid) {
 #endif
 }
 
+rust::Vec<RawPrimitive> arc_drawing_element_with(const ArcGuid &guid, bool dontClip, bool allStories) {
+    API_Elem_Head head = {};
+    head.guid = arc::toApi(guid);
+    arc::check(ACAPI_Element_GetHeader(&head));
+    API_ShapePrimsParams params = {};
+    params.dontClip = dontClip;
+    params.allStories = allStories;
+    Collector<RawPrimitive> out;
+#if defined(ServerMainVers_2700)
+    return out.finish(ACAPI_DrawingPrimitive_ShapePrimsExt(head, onPrimitive, &params));
+#else
+    return out.finish(ACAPI_Element_ShapePrimsExt(head, onPrimitive, &params));
+#endif
+}
+
+rust::Vec<RawPrimitive> arc_drawing_library_part(std::int32_t index, const ArcGuid &instance) {
+    const API_Guid guid = arc::toApi(instance);
+    Collector<RawPrimitive> out;
+#if defined(ServerMainVers_2700)
+    return out.finish(ACAPI_LibraryPart_ShapePrims(index, guid, APIGdl_Default, onPrimitive));
+#else
+    return out.finish(ACAPI_LibPart_ShapePrims(index, guid, APIGdl_Default, onPrimitive));
+#endif
+}
+
 rust::Vec<RawPrimitive> arc_drawing_story_levels() {
     API_DatabaseInfo database = {};
 #if defined(ServerMainVers_2700)
