@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 readme.workspace = true
+categories = ["development-tools::cargo-plugins"]
 description = "cargo build-extension-win / build-extension-macos for Archicad add-ons written in Rust"
 
 [dependencies]

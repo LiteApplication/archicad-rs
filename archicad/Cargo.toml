@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 readme.workspace = true
+keywords = ["archicad", "addon", "bim", "graphisoft", "cad"]
+categories = ["api-bindings"]
 description = "Write native Archicad add-ons in Rust, without unsafe code"
 links = "archicad_addon_shim"
 

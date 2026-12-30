@@ -1,5 +1,49 @@
 //! Native Archicad add-ons in Rust.
 //!
+//! # Cargo features
+//!
+//! An add-on is built for one Archicad version, chosen with a feature. The crate has its
+//! own version number, so upgrading it and changing Archicad version are separate.
+//!
+//! ```toml
+//! [dependencies]
+//! archicad = { version = "0.1", features = ["v30"] }
+//! ```
+//!
+//! | Feature | Archicad | DevKit |
+//! |---|---|---|
+//! | `v30` | 30 | 30.3000 |
+//! | `v29` | 29 | 29.3100 |
+//! | `v28` | 28 | 28.4001 |
+//! | `v27` | 27 | 27.6003 |
+//! | `v26` | 26 | 26.7000 |
+//! | `v25` | 25 | 25.7000 |
+//!
+//! There is no default feature, and enabling two is a build error. Without a DevKit (a plain
+//! `cargo check` or `cargo test`) no feature is needed: calls into Archicad return
+//! [`Error::NoHost`] and the `api` module is left out.
+//!
+//! The contents of `api` are generated from that version's headers, so names and signatures
+//! there can differ between versions. Archicad 25 and 26 have far fewer typed functions.
+//!
+//! `api` is missing from the documentation on docs.rs, which has no DevKit. To read it,
+//! Graphisoft's documentation included, run `cargo archicad doc` in your add-on.
+//!
+//! To build one add-on for several versions, give it features of its own and change its
+//! default:
+//!
+//! ```toml
+//! [features]
+//! default = ["v30"]
+//! v30 = ["archicad/v30"]
+//! v29 = ["archicad/v29"]
+//!
+//! [dependencies]
+//! archicad = "0.1"
+//! ```
+//!
+//! # Layers
+//!
 //! Two layers:
 //! - this module: a small, hand-written, stable core;
 //! - `api`: safe wrappers generated at build time from the headers of the DevKit you
@@ -37,7 +81,9 @@ macro_rules! native {
 
 mod addon;
 mod create;
+pub mod drawing;
 pub mod element;
+pub mod events;
 pub mod input;
 pub mod project;
 pub mod properties;

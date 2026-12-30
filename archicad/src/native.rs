@@ -1,5 +1,7 @@
 //! The hand-written part of the C++ boundary.
-use crate::addon::{UndoAction, arc_menu_len, arc_on_load, arc_on_menu, arc_on_unload};
+use crate::addon::{
+    UndoAction, arc_menu_len, arc_on_load, arc_on_menu, arc_on_unload, arc_preload,
+};
 
 #[cxx::bridge]
 pub(crate) mod ffi {
@@ -8,6 +10,7 @@ pub(crate) mod ffi {
         fn arc_on_menu(index: i16);
         fn arc_on_load();
         fn arc_on_unload();
+        fn arc_preload() -> bool;
 
         type UndoAction<'a>;
         fn run(self: &mut UndoAction) -> bool;

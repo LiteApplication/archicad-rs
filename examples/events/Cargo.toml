@@ -1,0 +1,24 @@
+[package]
+name = "example-events"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Events Example"
+description = "Reacting to notifications, previewing input and reading drawing data"
+# Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
+developer-id = 1
+local-id = 9
+menu = [
+    { id = "summary", label = "Show what happened" },
+    { id = "watch", label = "Watch the selection" },
+    { id = "circle", label = "Draw a circle preview" },
+    { id = "primitives", label = "Drawing primitives of the selection" },
+    { id = "window", label = "Open a window" },
+]

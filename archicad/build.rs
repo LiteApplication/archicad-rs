@@ -57,7 +57,14 @@ fn main() {
     }
 
     // Feature areas of the core, each with its own bridge and C++ file.
-    const FEATURES: [&str; 4] = ["element", "input", "project", "properties"];
+    const FEATURES: [&str; 6] = [
+        "drawing",
+        "element",
+        "events",
+        "input",
+        "project",
+        "properties",
+    ];
     let bridges = FEATURES.map(|f| format!("src/{f}/bridge.rs"));
     let mut build = cxx_build::bridges(
         std::iter::once("src/native.rs").chain(bridges.iter().map(String::as_str)),

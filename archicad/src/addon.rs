@@ -23,9 +23,19 @@ pub trait Addon: 'static {
 }
 
 /// Registers the add-on type. It is created with `Default` when Archicad first needs it.
+///
+/// Archicad normally loads an add-on when one of its menu items is first clicked. With
+/// `addon!(MyAddon, preload)` it is loaded when Archicad starts, which add-ons that
+/// subscribe to [`events`](crate::events) in [`Addon::load`] want.
 #[macro_export]
 macro_rules! addon {
     ($ty:ty) => {
+        $crate::addon!(@register $ty, false);
+    };
+    ($ty:ty, preload) => {
+        $crate::addon!(@register $ty, true);
+    };
+    (@register $ty:ty, $preload:literal) => {
         #[unsafe(no_mangle)]
         fn __archicad_create_addon() -> ::std::boxed::Box<dyn $crate::Addon> {
             ::std::boxed::Box::new(<$ty as ::std::default::Default>::default())
@@ -36,6 +46,11 @@ macro_rules! addon {
         fn __archicad_menu_ids() -> &'static str {
             ::std::option_env!("ARCHICAD_MENU_IDS").unwrap_or("")
         }
+
+        #[unsafe(no_mangle)]
+        fn __archicad_preload() -> bool {
+            $preload
+        }
     };
 }
 
@@ -44,6 +59,7 @@ unsafe extern "Rust" {
     // Defined by `addon!` in the add-on crate.
     safe fn __archicad_create_addon() -> Box<dyn Addon>;
     safe fn __archicad_menu_ids() -> &'static str;
+    safe fn __archicad_preload() -> bool;
 }
 
 #[cfg(not(archicad_native))]
@@ -137,6 +153,11 @@ pub(crate) fn arc_on_menu(index: i16) {
     with_addon(id, |addon| addon.menu(id));
 }
 
+#[cfg(archicad_native)]
+pub(crate) fn arc_preload() -> bool {
+    __archicad_preload()
+}
+
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 pub(crate) fn arc_on_load() {
     with_addon("load", |addon| addon.load());
@@ -148,6 +169,8 @@ pub(crate) fn arc_on_unload() {
         addon.unload();
         Ok(())
     });
+    // After `unload`, so that it can still hear events.
+    crate::events::shutdown();
 }
 
 /// The body of an undoable command, handed to C++.

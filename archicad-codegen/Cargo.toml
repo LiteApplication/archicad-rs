@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 readme.workspace = true
+categories = ["api-bindings"]
 description = "Generates safe Rust wrappers from the Archicad DevKit headers"
 
 [dependencies]

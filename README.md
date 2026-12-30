@@ -92,6 +92,40 @@ set `menu-title` there to use another menu bar entry.
 For anything beyond these, implement `archicad::Addon` yourself (it also has `load` and `unload`)
 and register it with `addon!`.
 
+## Events
+
+Subscribe with closures, usually in a `load` function, which also makes Archicad load the add-on at
+startup:
+
+```rust
+use archicad::{Result, events, report};
+
+archicad::menu_addon! {
+    load => subscribe,
+    "hello" => hello,
+}
+
+fn subscribe() -> Result<()> {
+    events::on_selection_change(|change| report!("selected: {:?}", change.last))?;
+    Ok(())
+}
+```
+
+(With your own `Addon`, subscribe in `load` and register with `addon!(MyAddon, preload)`.)
+
+| Function | Tells about |
+|---|---|
+| `on_element`, with `observe(guid)` | new elements; changes, edits, deletion, undo and redo of observed ones |
+| `on_selection_change`, `on_tool_change`, `on_defaults_change` | selection, active tool, tool settings |
+| `on_project_event`, `on_view_event` | open, save, close and so on; Project Navigator items |
+| `on_attribute_replacement`, `on_attribute_change` | attributes (the latter from Archicad 26) |
+| `on_element_reservation_change`, `on_lockable_reservation_change` | Teamwork reservations |
+| `on_license_change` | license borrowing |
+| `open_window` | a drawing window of your own: rebuild, activate, close |
+
+Errors and panics in a handler go to the report window. A handler is not re-entered: events it causes
+are queued and delivered after it returns.
+
 ## Examples
 
 | Folder | Shows |
@@ -103,12 +137,15 @@ and register it with `addon!`.
 | `examples/input` | Asking for points, lines and elements |
 | `examples/project` | Stories and layers |
 | `examples/properties` | Reading and writing element properties |
+| `examples/events` | Notifications, input previews, drawing primitives, a custom window |
 | `examples/hello` | The generated `archicad::api` |
 
 | module | for |
 |--------|-----|
+| `archicad::drawing` | the 2D primitives of elements, story level lines, grid lines, zone reductions |
 | `archicad::element` | reading, moving, resizing and selecting existing elements |
-| `archicad::input` | letting the user click points and elements |
+| `archicad::events` | notifications and custom windows |
+| `archicad::input` | letting the user click points and elements, with previews |
 | `archicad::project` | stories and layers |
 | `archicad::properties` | built-in and user-defined properties |
 
@@ -120,16 +157,20 @@ cd examples/create && cargo build-extension-win   # examples/target/archicad/<ve
 
 - **Core** (`archicad::*`): lifecycle, menu, message boxes, report window, selection, listing,
   creating (walls, columns, objects) and deleting elements, undo steps.
+- **Callbacks**: event notifications (`archicad::events`), input previews (`archicad::input`) and the
+  DevKit functions that report drawing data through a callback (`archicad::drawing`).
 - **Generated** (`archicad::api`): wrappers made from the DevKit headers at build time. On 30.3000:
   635 functions and 365 structs. `api::element::get`, `api::enums`, and so on.
   The `API_` prefix is dropped from names (`API_Elem_Head` is `api::Elem_Head`), except where
   the rest would not be a name (`API_3D…`, `API_Box`).
   Put code that uses them inside `archicad::native_only! { }`.
 
-**Not covered:** 237 functions on 30.3000, mostly those taking callbacks, raw handles, arrays by
-pointer or C++ classes; struct fields of those kinds; custom dialogs with input fields and palettes (`DG`); other element types to create; event
-notifications; custom JSON commands. `coverage.txt` in the build output lists every skipped
-function and why. To add one, write it in `archicad/cpp/shim.cpp` and declare it in
+**Not covered:** raw handles, arrays by pointer and C++ classes, and struct fields of those kinds;
+custom dialogs with input fields and palettes (`DG`); other element types to create; custom JSON
+commands; pet palettes (they need icon resources); and the handlers for file types, settings pages,
+property and classification visibility, publishing and data conversion. `coverage.txt` in the build
+output lists every function the generator skipped (237 on 30.3000) and why, including the callback
+ones that the hand-written modules above wrap. To add one, write it in `archicad/cpp/shim.cpp` and declare it in
 `archicad/src/native.rs`.
 
 **About safety:** the wrappers never expose raw pointers, but the generator infers from C++

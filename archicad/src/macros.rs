@@ -13,26 +13,46 @@
 /// }
 /// # fn main() {}
 /// ```
+///
+/// A first line `load => function,` runs that function when the add-on is loaded, and makes
+/// Archicad load it at startup. This is the place to subscribe to
+/// [`events`](crate::events).
 #[macro_export]
 macro_rules! menu_addon {
+    (load => $load:expr $(, $id:literal => $handler:expr)* $(,)?) => {
+        $crate::menu_addon!(@build preload, ($load), $($id => $handler),*);
+    };
     ($($id:literal => $handler:expr),+ $(,)?) => {
+        $crate::menu_addon!(@build lazy, (|| $crate::Result::Ok(())), $($id => $handler),+);
+    };
+    (@build $mode:ident, ($load:expr), $($id:literal => $handler:expr),*) => {
         $(const _: () = ::std::assert!(
             $crate::__declares_menu_id($id, ::std::option_env!("ARCHICAD_MENU_IDS")),
             ::std::concat!("no menu item with id \"", $id, "\" in Cargo.toml"),
-        );)+
+        );)*
 
         #[derive(Default)]
         struct ArchicadMenuAddon;
 
         impl $crate::Addon for ArchicadMenuAddon {
+            fn load(&mut self) -> $crate::Result<()> {
+                ($load)()
+            }
+
             fn menu(&mut self, id: &str) -> $crate::Result<()> {
                 match id {
-                    $($id => ($handler)(),)+
+                    $($id => ($handler)(),)*
                     _ => Ok(()),
                 }
             }
         }
 
+        $crate::menu_addon!(@register $mode);
+    };
+    (@register preload) => {
+        $crate::addon!(ArchicadMenuAddon, preload);
+    };
+    (@register lazy) => {
         $crate::addon!(ArchicadMenuAddon);
     };
 }

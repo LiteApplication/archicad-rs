@@ -77,7 +77,7 @@ void useLibraryPart(API_Element &element, API_ElementMemo &memo, rust::Str name)
 API_AddonType CheckEnvironment(API_EnvirParams *envir) {
     RSGetIndString(&envir->addOnInfo.name, kInfoStrings, 1, ACAPI_GetOwnResModule());
     RSGetIndString(&envir->addOnInfo.description, kInfoStrings, 2, ACAPI_GetOwnResModule());
-    return APIAddon_Normal;
+    return arc_preload() ? APIAddon_Preload : APIAddon_Normal;
 }
 
 GSErrCode RegisterInterface(void) {
