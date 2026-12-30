@@ -288,7 +288,7 @@ show only their C++ name. Mentions of other functions, types and constants are l
 scripts/release.py check              # new DevKits vs. the ones pinned
 scripts/release.py update             # pin the latest ones
 scripts/release.py verify             # tests, and every example for every version
-scripts/release.py version 0.4.0
+scripts/release.py version 0.5.0
 scripts/release.py publish            # dry run
 scripts/release.py publish --execute  # upload (cannot be undone)
 ```
