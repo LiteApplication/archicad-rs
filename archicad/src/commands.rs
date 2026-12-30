@@ -121,7 +121,8 @@ impl Command {
         self
     }
 
-    /// The schema of the parameters.
+    /// The schema of the parameters. Give one to any command that takes parameters: the
+    /// DevKit does not say whether they reach a command without it.
     pub fn input_schema(mut self, schema: &str) -> Self {
         self.input = schema.into();
         self

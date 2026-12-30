@@ -9,19 +9,38 @@ ArcGuid arc_create_wall(double x1, double y1, double x2, double y2, double heigh
 ArcGuid arc_create_column(double x, double y, double height, double angle, double story);
 ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, double width, double depth,
                           double level, double story);
-ArcGuid arc_create_slab(rust::Slice<const double> points, double thickness, double level, double story);
+ArcGuid arc_create_slab(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        double thickness, double level, double story);
 ArcGuid arc_create_beam(double x1, double y1, double x2, double y2, double level, double story);
-ArcGuid arc_create_roof(rust::Slice<const double> points, double slope, double overhang, double level,
-                        double thickness, double story);
-ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, rust::Str name, rust::Str number,
-                        double height, double story);
+ArcGuid arc_create_roof(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        double slope, double overhang, double level, double thickness, double story);
+ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        rust::Str name, rust::Str number, double height, double story);
 ArcGuid arc_create_line(double x1, double y1, double x2, double y2, double story);
-ArcGuid arc_create_polyline(rust::Slice<const double> points, double story);
+ArcGuid arc_create_polyline(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                            double story);
 ArcGuid arc_create_arc(bool circle, double x, double y, double radius, double begin, double end, double story);
-ArcGuid arc_create_fill(rust::Slice<const double> points, double story);
+ArcGuid arc_create_fill(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        double story);
 ArcGuid arc_create_text(double x, double y, rust::Str content, double size, double angle, double story);
 ArcGuid arc_create_opening(bool door, const ArcGuid &wall, rust::Str name, double position, double width,
                            double height, double sill);
+ArcGuid arc_create_mesh(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> heights, double level, double story);
+ArcGuid arc_create_shell(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                         double x1, double y1, double x2, double y2, double level, double thickness, double story);
+ArcGuid arc_create_skylight(const ArcGuid &roof, rust::Str name, double x, double y, double level, double width,
+                            double height);
+ArcGuid arc_create_label(double x, double y, double midX, double midY, double endX, double endY,
+                         bool defaultPosition, rust::Str content, bool attached, const ArcGuid &parent, double story);
+ArcGuid arc_create_dimension(rust::Slice<const double> points, double x, double y, double dx, double dy,
+                             double story);
 ArcGuid arc_group(rust::Slice<const ArcGuid> guids);
 void arc_set_tag(const ArcGuid &guid, rust::Str tag);
 rust::String arc_tag(const ArcGuid &guid);

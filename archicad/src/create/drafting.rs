@@ -1,4 +1,5 @@
 //! 2D elements. They go on the floor plan (or the open 2D window).
+use super::{CurvedEdge, polygon};
 #[cfg(archicad_native)]
 use crate::native;
 use crate::{Error, Guid, Result};
@@ -36,9 +37,13 @@ pub struct Polyline {
 
 impl Polyline {
     /// Draws the polyline.
+    #[cfg_attr(not(archicad_native), allow(unused_variables))]
     pub fn create(&self) -> Result<Guid> {
+        let shape = polygon::open(&self.points, &[])?;
         native!(native::ffi::arc_create_polyline(
-            &super::flat(&self.points),
+            &shape.coords,
+            &shape.ends,
+            &shape.arcs,
             super::story(self.story),
         ))
     }
@@ -99,17 +104,26 @@ impl Circle {
 /// A 2D fill (hatch), with the Fill tool's pattern.
 #[derive(Debug, Clone, Default)]
 pub struct Fill {
-    /// At least three corners, not crossing each other. No need to repeat the first.
+    /// At least three corners (two with curved edges), not crossing each other. No need
+    /// to repeat the first.
     pub outline: Vec<(f64, f64)>,
+    /// Openings, each a list of corners inside the outline.
+    pub holes: Vec<Vec<(f64, f64)>>,
+    /// Edges that are arcs instead of straight.
+    pub curves: Vec<CurvedEdge>,
     /// Story index; the current story when `None`.
     pub story: Option<i16>,
 }
 
 impl Fill {
     /// Draws the fill.
+    #[cfg_attr(not(archicad_native), allow(unused_variables))]
     pub fn create(&self) -> Result<Guid> {
+        let shape = polygon::closed(&self.outline, &self.holes, &self.curves)?;
         native!(native::ffi::arc_create_fill(
-            &super::flat(&self.outline),
+            &shape.coords,
+            &shape.ends,
+            &shape.arcs,
             super::story(self.story),
         ))
     }

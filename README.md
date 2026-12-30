@@ -4,6 +4,10 @@ Native Archicad add-ons in Rust, without writing `unsafe`. It builds against Gra
 [API DevKit](https://github.com/GRAPHISOFT/archicad-api-devkit), which is downloaded, not copied into
 this project.
 
+**Documentation:** <https://docs.rs/archicad/latest/archicad/>. docs.rs has no DevKit, so it leaves out the
+generated `archicad::api`. Run `cargo archicad doc` in your add-on to get that too, for your Archicad
+version.
+
 ## Versions
 
 The library has its own version; your Archicad version is a feature. Enable exactly one:
@@ -95,12 +99,22 @@ and register it with `addon!`.
 
 ## Creating elements
 
-Walls, columns, beams, slabs, roofs, zones, windows, doors, library objects, and 2D lines,
-polylines, arcs, circles, fills and texts. Call them inside `undoable`; anything you leave out comes
+Walls, columns, beams, slabs, roofs, shells (extruded), meshes, zones, windows, doors, skylights,
+library objects, 2D lines, polylines, arcs, circles, fills and texts, labels and linear dimensions. Call them inside `undoable`; anything you leave out comes
 from the tool's settings.
 
 ```rust
 create!(Slab { outline: vec![(0.0, 0.0), (5.0, 0.0), (5.0, 4.0)], thickness: 0.25 })?;
+```
+
+Outlines of slabs, roofs, zones and fills can have holes, and any edge can be an arc:
+
+```rust
+create!(Slab {
+    outline: [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)],
+    holes: [vec![(1.0, 1.0), (2.0, 1.0), (2.0, 3.0), (1.0, 3.0)]],
+    curves: [CurvedEdge::new(1, 1.0)],
+})?;
 ```
 
 `archicad::body::Body` builds a solid from vertices and faces and places it as a Morph
@@ -121,6 +135,8 @@ Palette::new("Tools")
     .show()?;
 ```
 
+Dialogs have text and number fields, checkboxes, pop-ups, radio groups and single or multiple
+selection lists. `on_change` lets a dialog react to input, for instance to grey out a field.
 A cancelled dialog returns `None`. A palette stays open while you work; wrap model changes made from
 its buttons in `undoable`.
 
@@ -236,9 +252,9 @@ How C++ types appear in `archicad::api`:
 Only the cases whose encoding, length and ownership are known are wrapped.
 
 **Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct
-fields of those kinds (including file paths); docked palettes, list boxes and other dialog controls
-beyond those above; creating meshes, shells, stairs, railings, curtain walls, skylights, labels and
-dimensions; holes and curved edges in outlines; pet palettes (they need icon resources); and the
+fields of those kinds (including file paths); docked palettes, list columns, tabs, trees and other
+dialog controls beyond those above; creating stairs, railings, curtain walls, morphs other than from a
+`Body`, revolved and ruled shells and associative dimensions; arcs in meshes and polylines; pet palettes (they need icon resources); and the
 handlers for file types, settings pages, property and classification visibility, publishing and data
 conversion. `coverage.txt` in the build output lists every function the generator skipped (137 on
 30.3000) and why, including ones that the hand-written modules above wrap. To add one, write it in

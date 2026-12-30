@@ -11,6 +11,39 @@ struct Memo {
     ~Memo() { ACAPI_DisposeElemMemoHdls(&data); }
 };
 
+// The story a new Morph goes on and its height above the project zero.
+struct Story {
+    short index = 0;
+    double elevation = 0.0;
+};
+
+// The story with the given index, or the current one when it is NaN.
+Story findStory(double requested) {
+    API_StoryInfo info = {};
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_ProjectSetting_GetStorySettings(&info));
+#else
+    arc::check(ACAPI_Environment(APIEnv_GetStorySettingsID, &info));
+#endif
+    Story out;
+    out.index = std::isnan(requested) ? info.actStory : static_cast<short>(requested);
+    bool found = false;
+    if (info.data != nullptr) {
+        for (short i = 0; i <= info.lastStory - info.firstStory; ++i) {
+            const API_StoryType &story = (*info.data)[i];
+            if (story.index == out.index) {
+                out.elevation = story.level;
+                found = true;
+                break;
+            }
+        }
+        BMKillHandle(reinterpret_cast<GSHandle *>(&info.data));
+    }
+    if (!found)
+        throw std::runtime_error("there is no story with that index");
+    return out;
+}
+
 // 0 keeps the surface of the element.
 API_OverriddenAttribute surface(std::int32_t index) {
     API_OverriddenAttribute out = {};
@@ -85,6 +118,7 @@ ArcGuid ArcBody::create_morph(double x, double y, double z, double story) {
     element.header.typeID = API_MorphID;
 #endif
     arc::check(ACAPI_Element_GetDefaults(&element, nullptr));
+    const Story home = findStory(story);
 
     // A 3x4 matrix, row by row: no rotation, moved to the given point.
     double *tmx = element.morph.tranmat.tmx;
@@ -93,10 +127,11 @@ ArcGuid ArcBody::create_morph(double x, double y, double z, double story) {
     tmx[0] = tmx[5] = tmx[10] = 1.0;
     tmx[3] = x;
     tmx[7] = y;
-    tmx[11] = z;
+    // The matrix places the body in the project, measured from its zero, and Archicad
+    // derives the level above the story from it: the two do not add up.
+    tmx[11] = home.elevation + z;
     element.morph.level = z;
-    if (!std::isnan(story))
-        element.header.floorInd = static_cast<short>(story);
+    element.header.floorInd = home.index;
 
     Memo memo;
     arc::check(ACAPI_Body_Finish(data, &memo.data.morphBody, &memo.data.morphMaterialMapTable));

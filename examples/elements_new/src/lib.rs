@@ -1,11 +1,15 @@
 //! The element types beyond walls, columns and objects. Click where each should go.
-use archicad::{Result, create, input, undoable};
+use archicad::{CurvedEdge, Result, create, input, undoable};
+use std::f64::consts::PI;
 
 archicad::menu_addon! {
     "house" => house,
     "frame" => frame,
     "zone" => zone,
     "drawing" => drawing,
+    "terrain" => terrain,
+    "vault" => vault,
+    "annotate" => annotate,
 }
 
 /// The corners of a rectangle, from its lower left one.
@@ -18,12 +22,13 @@ fn rectangle((x, y): (f64, f64), width: f64, depth: f64) -> [(f64, f64); 4] {
     ]
 }
 
-/// A slab, four walls with a door and a window, and a roof.
+/// A slab, four walls with a door and a window, and a roof with a skylight.
 fn house() -> Result<()> {
     let Some(corner) = input::point("Lower left corner of the house")? else {
         return Ok(()); // Esc
     };
     let corners = rectangle(corner, 6.0, 4.0);
+    let mut roof = None;
     undoable!("Create house", {
         create!(Slab { outline: corners })?;
         let mut walls = Vec::new();
@@ -45,11 +50,20 @@ fn house() -> Result<()> {
             width: 1.2,
             sill: 0.9
         })?;
-        create!(Roof {
+        roof = Some(create!(Roof {
             outline: corners,
             level: 3.0,
             slope: 30f64.to_radians(),
             overhang: 0.4
+        })?);
+    })?;
+    let Some(roof) = roof else { return Ok(()) };
+    // Its own undo step: if it fails, the house stays.
+    undoable!("Add skylight", {
+        create!(Skylight {
+            roof: roof,
+            at: (corner.0 + 3.0, corner.1 + 1.0),
+            level: 3.6
         })?;
     })
 }
@@ -109,12 +123,62 @@ fn drawing() -> Result<()> {
             radius: 1.0,
             end: std::f64::consts::PI
         })?;
+        // A fill with a rounded side and a hole.
         create!(Fill {
-            outline: rectangle((x + 9.0, y), 2.0, 2.0)
+            outline: rectangle((x + 9.0, y), 2.0, 2.0),
+            holes: [rectangle((x + 9.5, y + 0.5), 1.0, 1.0).to_vec()],
+            curves: [CurvedEdge::new(1, PI)]
         })?;
         create!(Text {
             at: (x, y - 1.0),
             content: "Drawn from Rust"
         })?;
+    })
+}
+
+/// A terrain mesh with a slope.
+fn terrain() -> Result<()> {
+    let Some((x, y)) = input::point("Lower left corner of the terrain")? else {
+        return Ok(());
+    };
+    undoable!("Create terrain", {
+        create!(Mesh {
+            outline: [
+                (x, y, 0.0),
+                (x + 10.0, y, 1.0),
+                (x + 10.0, y + 8.0, 2.5),
+                (x, y + 8.0, 0.5),
+            ]
+        })?;
+    })
+}
+
+/// A barrel vault: a half circle extruded as a shell.
+fn vault() -> Result<()> {
+    let Some((from, to)) = input::line("Start of the vault", "End of the vault")? else {
+        return Ok(());
+    };
+    undoable!("Create vault", {
+        create!(Shell {
+            profile: [(-2.0, 0.0), (2.0, 0.0)],
+            curves: [CurvedEdge::new(0, -PI)],
+            from: from,
+            to: to,
+            level: 3.0
+        })?;
+    })
+}
+
+/// A dimension between two points, and a label at the second.
+fn annotate() -> Result<()> {
+    let Some((from, to)) = input::line("First point", "Second point")? else {
+        return Ok(());
+    };
+    undoable!("Annotate", {
+        create!(LinearDimension {
+            points: [from, to],
+            through: (from.0, from.1 - 1.0)
+        })?;
+        create!(Label { at: to })?;
     })
 }

@@ -13,6 +13,7 @@ constexpr short kMargin = 12;
 constexpr short kRow = 23;
 constexpr short kGap = 8;
 constexpr short kLine = 18;
+constexpr int kChar = 7;
 constexpr short kWidth = 380;
 constexpr short kLabel = 130;
 constexpr short kButton = 100;
@@ -20,10 +21,6 @@ constexpr short kPalette = 200;
 
 short toShort(int value) {
     return static_cast<short>((std::min)(value, 32000));
-}
-
-short lines(const rust::String &text) {
-    return toShort(1 + static_cast<int>(std::count(text.data(), text.data() + text.size(), '\n')));
 }
 
 DG::Rect rect(int left, int top, int width, int height) {
@@ -34,10 +31,41 @@ short dialogWidth(std::size_t buttons) {
     return toShort((std::max<int>)(kWidth, static_cast<int>(buttons) * (kButton + kGap) + 2 * kMargin));
 }
 
-short dialogHeight(rust::Slice<ArcField> fields) {
+// Lines taken by a wrapped note, assuming about kChar pixels a character.
+int noteLines(const rust::String &text, int width) {
+    const int perLine = (std::max)(width / kChar, 1);
+    int lines = 0;
+    int length = 0;
+    for (const char c : text) {
+        if (c == '\n') {
+            lines += (std::max)((length + perLine - 1) / perLine, 1);
+            length = 0;
+        } else if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) {
+            ++length;
+        }
+    }
+    return lines + (std::max)((length + perLine - 1) / perLine, 1);
+}
+
+int fieldHeight(const ArcField &field, int width) {
+    const int options = static_cast<int>(field.options.size());
+    switch (field.kind) {
+        case 0:
+            return noteLines(field.label, width - 2 * kMargin) * kLine;
+        case 5:
+            return (std::max)(options, 1) * kRow;
+        case 6:
+        case 7:
+            return (std::min)((std::max)(options, 3), 8) * kLine + 4;
+        default:
+            return kRow;
+    }
+}
+
+short dialogHeight(rust::Slice<ArcField> fields, int width) {
     int height = 2 * kMargin + kRow;
     for (std::size_t i = 0; i < fields.size(); ++i)
-        height += (fields[i].kind == 0 ? lines(fields[i].label) * kLine : kRow) + kGap;
+        height += fieldHeight(fields[i], width) + kGap;
     return toShort(height);
 }
 
@@ -48,13 +76,108 @@ struct Row {
     std::unique_ptr<DG::RealEdit> number;
     std::unique_ptr<DG::CheckBox> check;
     std::unique_ptr<DG::PopUp> choice;
+    std::vector<std::unique_ptr<DG::RadioButton>> radios;
+    std::unique_ptr<DG::SingleSelListBox> single;
+    std::unique_ptr<DG::MultiSelListBox> multi;
+
+    DG::ListBox *list() const {
+        if (single)
+            return single.get();
+        return multi.get();
+    }
+
+    bool has(const DG::Item *item) const {
+        for (const auto &radio : radios) {
+            if (item == static_cast<const DG::Item *>(radio.get()))
+                return true;
+        }
+        return item == static_cast<const DG::Item *>(text.get()) ||
+               item == static_cast<const DG::Item *>(number.get()) ||
+               item == static_cast<const DG::Item *>(check.get()) ||
+               item == static_cast<const DG::Item *>(choice.get()) ||
+               item == static_cast<const DG::Item *>(list());
+    }
+
+    void enable(bool on) {
+        if (text)
+            text->SetStatus(on);
+        if (number)
+            number->SetStatus(on);
+        if (check)
+            check->SetStatus(on);
+        if (choice)
+            choice->SetStatus(on);
+        for (auto &radio : radios)
+            radio->SetStatus(on);
+        if (list() != nullptr)
+            list()->SetStatus(on);
+    }
+
+    void write(const ArcField &field) {
+        if (text)
+            text->SetText(arc::uni(field.text));
+        if (number)
+            number->SetValue(field.number);
+        if (check)
+            check->SetState(field.checked);
+        if (choice)
+            choice->SelectItem(toShort(static_cast<int>(field.selected) + 1));
+        if (field.selected < radios.size())
+            radios[field.selected]->Select();
+        if (list() != nullptr) {
+            list()->DeselectItem(DG::ListBox::AllItems);
+            for (const std::uint32_t row : field.selection)
+                list()->SelectItem(toShort(static_cast<int>(row) + 1));
+        }
+        enable(field.enabled);
+    }
+
+    void read(ArcField &field) const {
+        if (text)
+            field.text = arc::str(text->GetText());
+        if (number)
+            field.number = number->GetValue();
+        if (check)
+            field.checked = check->IsChecked();
+        if (choice)
+            field.selected = static_cast<std::uint32_t>((std::max)(choice->GetSelectedItem() - 1, 0));
+        for (std::size_t i = 0; i < radios.size(); ++i) {
+            if (radios[i]->IsSelected())
+                field.selected = static_cast<std::uint32_t>(i);
+        }
+        if (list() != nullptr) {
+            field.selection.clear();
+            const int count = list()->GetItemCount();
+            for (int item = 1; item <= count; ++item) {
+                if (isSelected(toShort(item)))
+                    field.selection.push_back(static_cast<std::uint32_t>(item - 1));
+            }
+        }
+    }
+
+    bool isSelected(short item) const {
+        for (const short selected : list()->GetSelectedItems()) {
+            if (selected == item)
+                return true;
+        }
+        return false;
+    }
 };
 
-class ArcModal final : public DG::ModalDialog, public DG::ButtonItemObserver {
+class ArcModal final : public DG::ModalDialog,
+                       public DG::ButtonItemObserver,
+                       public DG::TextEditBaseObserver,
+                       public DG::RealEditObserver,
+                       public DG::CheckItemObserver,
+                       public DG::PopUpObserver,
+                       public DG::RadioItemObserver,
+                       public DG::ListBoxObserver {
 public:
-    ArcModal(rust::Str title, rust::Slice<ArcField> fields, rust::Slice<const rust::String> labels)
-        : DG::ModalDialog(DG::NativePoint(), dialogWidth(labels.size()), dialogHeight(fields), GS::Guid()),
-          fields(fields) {
+    ArcModal(rust::Str title, rust::Slice<ArcField> fields, rust::Slice<const rust::String> labels,
+             ArcHandler &handler, bool watch)
+        : DG::ModalDialog(DG::NativePoint(), dialogWidth(labels.size()),
+                          dialogHeight(fields, dialogWidth(labels.size())), GS::Guid()),
+          fields(fields), handler(handler), watch(watch) {
         const int width = dialogWidth(labels.size());
         const int inputLeft = kMargin + kLabel;
         const int inputWidth = width - kMargin - inputLeft;
@@ -62,29 +185,25 @@ public:
         for (std::size_t i = 0; i < fields.size(); ++i) {
             const ArcField &field = fields[i];
             Row row;
-            int height = kRow;
+            const int height = fieldHeight(field, width);
             if (field.kind == 0) {
-                height = lines(field.label) * kLine;
                 row.label = std::make_unique<DG::LeftText>(GetReference(), rect(kMargin, top, width - 2 * kMargin, height));
                 row.label->SetText(arc::uni(field.label));
             } else if (field.kind != 3) {
                 row.label = std::make_unique<DG::LeftText>(GetReference(), rect(kMargin, top + 3, kLabel - kGap, kLine));
                 row.label->SetText(arc::uni(field.label));
             }
-            const DG::Rect input = rect(inputLeft, top, inputWidth, kRow);
+            const DG::Rect input = rect(inputLeft, top, inputWidth, height);
             switch (field.kind) {
                 case 1:
                     row.text = std::make_unique<DG::TextEdit>(GetReference(), input);
-                    row.text->SetText(arc::uni(field.text));
                     break;
                 case 2:
                     row.number = std::make_unique<DG::RealEdit>(GetReference(), input);
-                    row.number->SetValue(field.number);
                     break;
                 case 3:
                     row.check = std::make_unique<DG::CheckBox>(GetReference(), input);
                     row.check->SetText(arc::uni(field.label));
-                    row.check->SetState(field.checked);
                     break;
                 case 4:
                     row.choice = std::make_unique<DG::PopUp>(GetReference(), input, 10, 4);
@@ -92,11 +211,37 @@ public:
                         row.choice->AppendItem();
                         row.choice->SetItemText(DG::PopUp::BottomItem, arc::uni(option));
                     }
-                    row.choice->SelectItem(toShort(static_cast<int>(field.selected) + 1));
+                    break;
+                case 5: {
+                    int radioTop = top;
+                    for (const rust::String &option : field.options) {
+                        auto radio = std::make_unique<DG::RadioButton>(
+                            GetReference(), rect(inputLeft, radioTop, inputWidth, kRow), toShort(static_cast<int>(i) + 1));
+                        radio->SetText(arc::uni(option));
+                        row.radios.push_back(std::move(radio));
+                        radioTop += kRow;
+                    }
+                    break;
+                }
+                case 6:
+                    row.single = std::make_unique<DG::SingleSelListBox>(
+                        GetReference(), input, DG::ListBox::VScroll, DG::ListBox::PartialItems,
+                        DG::ListBox::NoHeader, 0, DG::ListBox::Frame);
+                    fill(*row.single, field, inputWidth);
+                    break;
+                case 7:
+                    row.multi = std::make_unique<DG::MultiSelListBox>(
+                        GetReference(), input, DG::ListBox::VScroll, DG::ListBox::PartialItems,
+                        DG::ListBox::NoHeader, 0, DG::ListBox::Frame);
+                    fill(*row.multi, field, inputWidth);
                     break;
                 default:
                     break;
             }
+            if (field.kind != 0)
+                row.write(field);
+            if (watch)
+                observe(row, true);
             rows.push_back(std::move(row));
             top += height + kGap;
         }
@@ -122,11 +267,50 @@ public:
     ~ArcModal() {
         for (auto &button : buttons)
             button->Detach(*this);
+        if (watch) {
+            for (Row &row : rows)
+                observe(row, false);
+        }
+    }
+
+    // Lets the change callback set the dialog up. False if it must not be shown.
+    bool open() {
+        return !watch || notify(-1);
     }
 
     std::int32_t clicked = -1;
 
 private:
+    static void fill(DG::ListBox &list, const ArcField &field, int width) {
+        list.SetTabFieldCount(1);
+        list.SetTabFieldProperties(1, 0, toShort(width), DG::ListBox::Left, DG::ListBox::EndTruncate);
+        list.SetItemHeight(kLine);
+        for (const rust::String &option : field.options) {
+            list.AppendItem();
+            list.SetTabItemText(DG::ListBox::BottomItem, 1, arc::uni(option));
+        }
+    }
+
+    template <class Control, class Observer>
+    static void observe(Control *item, Observer &observer, bool attach) {
+        if (item == nullptr)
+            return;
+        if (attach)
+            item->Attach(observer);
+        else
+            item->Detach(observer);
+    }
+
+    void observe(Row &row, bool attach) {
+        observe(row.text.get(), static_cast<DG::TextEditBaseObserver &>(*this), attach);
+        observe(row.number.get(), static_cast<DG::RealEditObserver &>(*this), attach);
+        observe(row.check.get(), static_cast<DG::CheckItemObserver &>(*this), attach);
+        observe(row.choice.get(), static_cast<DG::PopUpObserver &>(*this), attach);
+        for (auto &radio : row.radios)
+            observe(radio.get(), static_cast<DG::RadioItemObserver &>(*this), attach);
+        observe(row.list(), static_cast<DG::ListBoxObserver &>(*this), attach);
+    }
+
     void ButtonClicked(const DG::ButtonClickEvent &ev) override {
         // Nothing may be thrown into DG.
         try {
@@ -142,22 +326,52 @@ private:
         }
     }
 
-    void read() {
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            const Row &row = rows[i];
-            ArcField &field = fields[i];
-            if (row.text)
-                field.text = arc::str(row.text->GetText());
-            if (row.number)
-                field.number = row.number->GetValue();
-            if (row.check)
-                field.checked = row.check->IsChecked();
-            if (row.choice)
-                field.selected = static_cast<std::uint32_t>((std::max)(row.choice->GetSelectedItem() - 1, 0));
+    void TextEditChanged(const DG::TextEditChangeEvent &ev) override { changed(ev.GetSource()); }
+    void RealEditChanged(const DG::RealEditChangeEvent &ev) override { changed(ev.GetSource()); }
+    void CheckItemChanged(const DG::CheckItemChangeEvent &ev) override { changed(ev.GetSource()); }
+    void PopUpChanged(const DG::PopUpChangeEvent &ev) override { changed(ev.GetSource()); }
+    void RadioItemChanged(const DG::RadioItemChangeEvent &ev) override { changed(ev.GetSource()); }
+    void ListBoxSelectionChanged(const DG::ListBoxSelectionEvent &ev) override { changed(ev.GetSource()); }
+
+    void changed(const DG::Item *source) {
+        try {
+            // The callback may open a dialog of its own, and move the focus.
+            if (busy)
+                return;
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                if (rows[i].has(source)) {
+                    if (!notify(static_cast<std::int32_t>(i)))
+                        PostCloseRequest(Cancel);
+                    return;
+                }
+            }
+        } catch (...) {
         }
     }
 
+    bool notify(std::int32_t index) {
+        read();
+        busy = true;
+        const bool ok = handler.changed(index, fields);
+        for (std::size_t i = 0; ok && i < rows.size(); ++i) {
+            if (fields[i].dirty) {
+                fields[i].dirty = false;
+                rows[i].write(fields[i]);
+            }
+        }
+        busy = false;
+        return ok;
+    }
+
+    void read() {
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            rows[i].read(fields[i]);
+    }
+
     rust::Slice<ArcField> fields;
+    ArcHandler &handler;
+    const bool watch;
+    bool busy = false;
     std::vector<Row> rows;
     std::vector<std::unique_ptr<DG::Button>> buttons;
 };
@@ -308,9 +522,10 @@ GSErrCode paletteControl(Int32 referenceID, API_PaletteMessageID message, GS::In
 } // namespace
 
 std::int32_t arc_dialogs_modal(rust::Str title, rust::Slice<ArcField> fields,
-                               rust::Slice<const rust::String> buttons) {
-    ArcModal dialog(title, fields, buttons);
-    dialog.Invoke();
+                               rust::Slice<const rust::String> buttons, ArcHandler &handler, bool watch) {
+    ArcModal dialog(title, fields, buttons, handler, watch);
+    if (dialog.open())
+        dialog.Invoke();
     return dialog.clicked;
 }
 

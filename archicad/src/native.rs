@@ -58,6 +58,8 @@ pub(crate) mod ffi {
         ) -> Result<ArcGuid>;
         fn arc_create_slab(
             points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
             thickness: f64,
             level: f64,
             story: f64,
@@ -72,6 +74,8 @@ pub(crate) mod ffi {
         ) -> Result<ArcGuid>;
         fn arc_create_roof(
             points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
             slope: f64,
             overhang: f64,
             level: f64,
@@ -82,13 +86,20 @@ pub(crate) mod ffi {
             x: f64,
             y: f64,
             points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
             name: &str,
             number: &str,
             height: f64,
             story: f64,
         ) -> Result<ArcGuid>;
         fn arc_create_line(x1: f64, y1: f64, x2: f64, y2: f64, story: f64) -> Result<ArcGuid>;
-        fn arc_create_polyline(points: &[f64], story: f64) -> Result<ArcGuid>;
+        fn arc_create_polyline(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            story: f64,
+        ) -> Result<ArcGuid>;
         fn arc_create_arc(
             circle: bool,
             x: f64,
@@ -98,7 +109,12 @@ pub(crate) mod ffi {
             end: f64,
             story: f64,
         ) -> Result<ArcGuid>;
-        fn arc_create_fill(points: &[f64], story: f64) -> Result<ArcGuid>;
+        fn arc_create_fill(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            story: f64,
+        ) -> Result<ArcGuid>;
         fn arc_create_text(
             x: f64,
             y: f64,
@@ -115,6 +131,55 @@ pub(crate) mod ffi {
             width: f64,
             height: f64,
             sill: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_mesh(
+            points: &[f64],
+            ends: &[i32],
+            heights: &[f64],
+            level: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_shell(
+            points: &[f64],
+            ends: &[i32],
+            arcs: &[f64],
+            x1: f64,
+            y1: f64,
+            x2: f64,
+            y2: f64,
+            level: f64,
+            thickness: f64,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_skylight(
+            roof: &ArcGuid,
+            name: &str,
+            x: f64,
+            y: f64,
+            level: f64,
+            width: f64,
+            height: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_label(
+            x: f64,
+            y: f64,
+            mid_x: f64,
+            mid_y: f64,
+            end_x: f64,
+            end_y: f64,
+            default_position: bool,
+            content: &str,
+            attached: bool,
+            parent: &ArcGuid,
+            story: f64,
+        ) -> Result<ArcGuid>;
+        fn arc_create_dimension(
+            points: &[f64],
+            x: f64,
+            y: f64,
+            dx: f64,
+            dy: f64,
+            story: f64,
         ) -> Result<ArcGuid>;
         fn arc_group(guids: &[ArcGuid]) -> Result<ArcGuid>;
         fn arc_set_tag(guid: &ArcGuid, tag: &str) -> Result<()>;

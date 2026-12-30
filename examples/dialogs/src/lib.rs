@@ -10,14 +10,41 @@ archicad::menu_addon! {
 const PALETTE: &str = "Wall tools";
 
 fn ask_and_create() -> Result<()> {
-    let Some(answer) = Dialog::new("Create a wall")
-        .note("The wall starts at the origin and runs along X.")
-        .text("Undo name", "Create a wall")
+    let Some(answer) = Dialog::new("Create walls")
+        .note("The first wall starts at the origin and runs along X.")
+        .text("Undo name", "Create walls")
+        .radio("Shape", &["One wall", "Square room"], 0)
         .number("Length (m)", 5.0)
         .number("Height (m)", 3.0)
-        .choice("Thickness", &["Thin (0.1 m)", "Thick (0.3 m)"], 1)
-        .checkbox("Show a message afterwards", true)
+        .list(
+            "Thickness",
+            &["Thin (0.1 m)", "Medium (0.2 m)", "Thick (0.3 m)"],
+            1,
+        )
+        .multi_list(
+            "Afterwards",
+            &["Show a message", "Count the selection"],
+            &[0],
+        )
+        .checkbox("Custom name", false)
         .buttons(&["Create", "Cancel"])
+        .on_change(|form| {
+            // The undo name can be typed only if "Custom name" is checked.
+            let custom = form.checked("Custom name") == Some(true);
+            form.set_enabled("Undo name", custom)?;
+            if form.changed() == Some("Shape") {
+                let square = form.choice("Shape") == Some(1);
+                form.set_text(
+                    "Undo name",
+                    if square {
+                        "Create a room"
+                    } else {
+                        "Create walls"
+                    },
+                )?;
+            }
+            Ok(())
+        })
         .show()?
     else {
         return Ok(());
@@ -25,23 +52,37 @@ fn ask_and_create() -> Result<()> {
 
     let length = answer.number("Length (m)").unwrap_or(5.0);
     let height = answer.number("Height (m)").unwrap_or(3.0);
-    let thickness = if answer.choice("Thickness") == Some(0) {
-        0.1
-    } else {
-        0.3
+    let thickness = match answer.choice("Thickness") {
+        Some(0) => 0.1,
+        Some(2) => 0.3,
+        _ => 0.2,
     };
-    let name = answer.text("Undo name").unwrap_or("Create a wall");
+    let corners = [(0.0, 0.0), (length, 0.0), (length, length), (0.0, length)];
+    let walls = if answer.choice("Shape") == Some(1) {
+        4
+    } else {
+        1
+    };
+    let name = answer.text("Undo name").unwrap_or("Create walls");
     undoable(name, || {
-        create!(Wall {
-            to: (length, 0.0),
-            height: height,
-            thickness: thickness,
-        })?;
+        for i in 0..walls {
+            create!(Wall {
+                from: corners[i],
+                to: corners[(i + 1) % 4],
+                height: height,
+                thickness: thickness,
+            })?;
+        }
         Ok(())
     })?;
 
-    if answer.checked("Show a message afterwards") == Some(true) {
-        alert!("Done", "A wall of {length} m was created.")?;
+    let afterwards = answer.selected("Afterwards").unwrap_or_default();
+    if afterwards.contains(&0) {
+        alert!("Done", "{walls} wall(s) of {length} m created.")?;
+    }
+    if afterwards.contains(&1) {
+        let selected = archicad::selection()?.len();
+        alert!("Selection", "{selected} element(s) selected.")?;
     }
     Ok(())
 }

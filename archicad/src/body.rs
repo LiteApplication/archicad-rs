@@ -139,8 +139,9 @@ impl Body {
     }
 
     /// Creates a Morph element with this shape, its origin at `(x, y, z)`, `z` being the
-    /// height above the story. `story` is the current one when `None`; other settings
-    /// are those of the Morph tool. Call it inside [`crate::undoable()`].
+    /// height above the story (not above the project zero). `story` is the current one when
+    /// `None`, and an error is returned for a story the project does not have; other
+    /// settings are those of the Morph tool. Call it inside [`crate::undoable()`].
     #[cfg_attr(not(archicad_native), allow(unused_mut))]
     pub fn into_morph(mut self, at: (f64, f64, f64), story: Option<i16>) -> Result<Guid> {
         let story = story.map_or(f64::NAN, f64::from);

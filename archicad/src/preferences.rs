@@ -51,6 +51,9 @@ pub fn load() -> Result<Option<Preferences>> {
 
 /// Replaces the stored preferences. The version must not be 0, which Archicad uses to say
 /// that nothing is stored.
+///
+/// Archicad's documentation also counts a size of 0 as nothing stored, so do not rely on
+/// [`load`] telling an empty `data` apart from no preferences.
 pub fn save(version: i32, data: &[u8]) -> Result<()> {
     check(version, data.len())?;
     native!(ffi::arc_save_preferences(version, data))

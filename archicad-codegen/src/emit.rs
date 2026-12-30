@@ -151,6 +151,26 @@ fn value_name(cpp: &str) -> String {
     }
 }
 
+/// Optional `GS::UniString *` inputs for which an empty string becomes a null pointer, so
+/// that the DevKit's default applies: (function, parameter).
+const EMPTY_IS_NULL: &[(&str, &str)] = &[
+    ("ACAPI_Dialog_SaveLibPartFileDialog", "dialogTitle"),
+    ("ACAPI_Dialog_SaveLibPartFileDialog", "dialogTypeStr"),
+];
+
+/// What the header's documentation gets wrong about the wrapper: (function, note).
+const NOTES: &[(&str, &str)] = &[
+    (
+        "ACAPI_Dialog_SaveLibPartFileDialog",
+        "An empty `dialogTitle` or `dialogTypeStr` leaves the default.",
+    ),
+    (
+        "ACAPI_ProjectOperation_SaveAsModuleFile",
+        "An empty `elemHead` is passed as an empty list, not as a null pointer, so it does not \
+         stand for the current selection: list the elements to save.",
+    ),
+];
+
 /// A `#[doc]` attribute line, or nothing.
 fn attribute(indent: &str, doc: &str) -> String {
     if doc.is_empty() {
@@ -462,7 +482,12 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
                     writeln!(after, "    a{i} = arc::str({t});").unwrap();
                 }
                 // Not const: some inputs are declared `GS::UniString *`.
-                local(format!("GS::UniString {t} = arc::uni(a{i});"))
+                let address = local(format!("GS::UniString {t} = arc::uni(a{i});"));
+                if EMPTY_IS_NULL.contains(&(f.name.as_str(), p.name.as_str())) {
+                    format!("a{i}.empty() ? nullptr : {address}")
+                } else {
+                    address
+                }
             }
             Ty::CStr => {
                 local(format!("const std::string {t}(a{i}.data(), a{i}.size());"));
@@ -594,6 +619,9 @@ fn wrap_function(e: &mut Emitter, f: &Function, name: &str) {
     let mut doc = format!("`{}`", f.name);
     if !f.doc.is_empty() {
         doc = format!("{}\n\nC++: {doc}", doc::link(&f.doc, &e.links));
+    }
+    if let Some((_, note)) = NOTES.iter().find(|n| n.0 == f.name) {
+        write!(doc, "\n\n{note}").unwrap();
     }
     if nested {
         doc.push_str("\n\nNested containers are concatenated: `*_sizes` gives how many values each entry has.");
@@ -1223,6 +1251,32 @@ mod tests {
                 .contains("::ACAPI_Test_Single(a0_0 ? &t0 : nullptr, &t1);")
         );
         assert!(out.cpp.contains("return std::make_unique<::API_Index>(r);"));
+    }
+
+    #[test]
+    fn an_empty_optional_string_is_left_out() {
+        let text = |name: &str| Param {
+            name: name.into(),
+            ty: Ty::UniString,
+            out: true,
+            pointer: true,
+            spelling: String::new(),
+        };
+        let model = Model {
+            functions: vec![Function {
+                name: "ACAPI_Dialog_SaveLibPartFileDialog".into(),
+                params: vec![text("dialogTitle"), text("other")],
+                ret: Ret::ErrorCode,
+                doc: String::new(),
+            }],
+            ..Model::default()
+        };
+        let out = emit(&model);
+        assert!(
+            out.cpp
+                .contains("::ACAPI_Dialog_SaveLibPartFileDialog(a0.empty() ? nullptr : &t0, &t1);")
+        );
+        assert!(out.rust.contains("leaves the default."));
     }
 
     #[test]

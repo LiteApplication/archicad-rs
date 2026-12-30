@@ -78,45 +78,59 @@ template <typename Handle> void drop(Handle &handle) {
     BMKillHandle(reinterpret_cast<GSHandle *>(&handle));
 }
 
-// Fills the memo's handles with a path as Archicad stores it: coordinates from index 1, the end
-// of each part in `pends`. A closed polygon repeats its first point, and goes counterclockwise.
-API_Polygon path(rust::Slice<const double> xy, bool closed, API_Coord **&coords, Int32 **&pends,
-                 API_PolyArc **&parcs) {
-    std::vector<API_Coord> points;
-    for (std::size_t i = 0; i + 1 < xy.size(); i += 2)
-        points.push_back({xy[i], xy[i + 1]});
-    if (closed) {
-        if (points.size() > 1 && points.front().x == points.back().x && points.front().y == points.back().y)
-            points.pop_back();
-        if (points.size() < 3)
-            throw std::runtime_error("an outline needs at least three points");
-        double area = 0;
-        for (std::size_t i = 0; i < points.size(); ++i) {
-            const API_Coord &p = points[i], &q = points[(i + 1) % points.size()];
-            area += p.x * q.y - q.x * p.y;
-        }
-        if (area < 0)
-            std::reverse(points.begin(), points.end());
-        points.push_back(points.front());
-    } else if (points.size() < 2) {
-        throw std::runtime_error("a polyline needs at least two points");
-    }
+// An empty handle of `count` items.
+template <typename T> T **allocate(std::size_t count) {
+    T **handle = reinterpret_cast<T **>(BMAllocateHandle(static_cast<GSSize>(count * sizeof(T)), ALLOCATE_CLEAR, 0));
+    if (handle == nullptr)
+        throw std::runtime_error("out of memory");
+    return handle;
+}
 
+// Fills the memo's handles with contours as Archicad stores them: coordinates from index 1, the
+// last index of each contour in `pends`. Rust has closed and oriented them already.
+API_Polygon path(rust::Slice<const double> xy, rust::Slice<const std::int32_t> ends,
+                 rust::Slice<const double> arcs, API_Coord **&coords, Int32 **&pends, API_PolyArc **&parcs) {
     API_Polygon polygon = {};
-    polygon.nCoords = static_cast<Int32>(points.size());
-    polygon.nSubPolys = 1;
-    polygon.nArcs = 0;
+    polygon.nCoords = static_cast<Int32>(xy.size() / 2);
+    polygon.nSubPolys = static_cast<Int32>(ends.size());
+    polygon.nArcs = static_cast<Int32>(arcs.size() / 3);
     drop(coords);
     drop(pends);
     drop(parcs);
-    coords = reinterpret_cast<API_Coord **>(BMAllocateHandle((points.size() + 1) * sizeof(API_Coord), ALLOCATE_CLEAR, 0));
-    pends = reinterpret_cast<Int32 **>(BMAllocateHandle(2 * sizeof(Int32), ALLOCATE_CLEAR, 0));
-    if (coords == nullptr || pends == nullptr)
-        throw std::runtime_error("out of memory");
-    for (std::size_t i = 0; i < points.size(); ++i)
-        (*coords)[i + 1] = points[i];
-    (*pends)[1] = polygon.nCoords;
+    coords = allocate<API_Coord>(polygon.nCoords + 1);
+    pends = allocate<Int32>(polygon.nSubPolys + 1);
+    for (Int32 i = 0; i < polygon.nCoords; ++i)
+        (*coords)[i + 1] = {xy[2 * i], xy[2 * i + 1]};
+    for (Int32 i = 0; i < polygon.nSubPolys; ++i)
+        (*pends)[i + 1] = ends[i];
+    if (polygon.nArcs > 0) {
+        parcs = allocate<API_PolyArc>(polygon.nArcs);
+        for (Int32 i = 0; i < polygon.nArcs; ++i) {
+            (*parcs)[i].begIndex = static_cast<Int32>(arcs[3 * i]);
+            (*parcs)[i].endIndex = static_cast<Int32>(arcs[3 * i + 1]);
+            (*parcs)[i].arcAngle = arcs[3 * i + 2];
+        }
+    }
     return polygon;
+}
+
+// Replaces the content of a text or text label.
+void setText(API_TextType &text, API_ElementMemo &memo, rust::Str content) {
+    text.nonBreaking = true; // no wrapping width to choose
+    text.multiStyle = false;
+    text.useEolPos = false;
+    const GS::UniString string = arc::uni(content);
+#if defined(ServerMainVers_2800)
+    delete memo.textContent;
+    memo.textContent = new GS::UniString(string);
+#else
+    text.charCode = CC_UniCode;
+    drop(memo.textContent);
+    memo.textContent = BMhAllClear((string.GetLength() + 1) * sizeof(GS::uchar_t));
+    if (memo.textContent == nullptr)
+        throw std::runtime_error("out of memory");
+    GS::ucscpy(reinterpret_cast<GS::uchar_t *>(*memo.textContent), string.ToUStr().Get());
+#endif
 }
 
 // A window or door comes with its marker, which has a memo of its own.
@@ -253,11 +267,13 @@ ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, doub
     return create(element, &memo.data, story);
 }
 
-ArcGuid arc_create_slab(rust::Slice<const double> points, double thickness, double level, double story) {
+ArcGuid arc_create_slab(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        double thickness, double level, double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_SlabID, nullptr);
-    element.slab.poly = path(points, true, memo.data.coords, memo.data.pends, memo.data.parcs);
+    element.slab.poly = path(points, ends, arcs, memo.data.coords, memo.data.pends, memo.data.parcs);
     set(element.slab.thickness, thickness);
     set(element.slab.level, level);
     return create(element, &memo.data, story);
@@ -273,14 +289,15 @@ ArcGuid arc_create_beam(double x1, double y1, double x2, double y2, double level
     return create(element, &memo.data, story);
 }
 
-ArcGuid arc_create_roof(rust::Slice<const double> points, double slope, double overhang, double level,
-                        double thickness, double story) {
+ArcGuid arc_create_roof(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        double slope, double overhang, double level, double thickness, double story) {
     API_Element element = {};
     Memo memo;
     element.roof.roofClass = API_PolyRoofID;
     toolDefaults(element, API_RoofID, nullptr);
     API_PolyRoofData &roof = element.roof.u.polyRoof;
-    roof.pivotPolygon = path(points, true, memo.data.additionalPolyCoords, memo.data.additionalPolyPends,
+    roof.pivotPolygon = path(points, ends, arcs, memo.data.additionalPolyCoords, memo.data.additionalPolyPends,
                              memo.data.additionalPolyParcs);
     if (!std::isnan(slope)) {
         roof.levelNum = 1;
@@ -295,8 +312,9 @@ ArcGuid arc_create_roof(rust::Slice<const double> points, double slope, double o
     return create(element, &memo.data, story);
 }
 
-ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, rust::Str name, rust::Str number,
-                        double height, double story) {
+ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        rust::Str name, rust::Str number, double height, double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_ZoneID, &memo.data);
@@ -305,7 +323,7 @@ ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, ru
     if (points.empty())
         element.zone.refPos = {x, y};
     else
-        element.zone.poly = path(points, true, memo.data.coords, memo.data.pends, memo.data.parcs);
+        element.zone.poly = path(points, ends, arcs, memo.data.coords, memo.data.pends, memo.data.parcs);
     if (!name.empty()) {
         GS::ucsncpy(element.zone.roomName, arc::uni(name).ToUStr().Get(), API_UniLongNameLen - 1);
         element.zone.roomName[API_UniLongNameLen - 1] = 0;
@@ -329,11 +347,13 @@ ArcGuid arc_create_line(double x1, double y1, double x2, double y2, double story
     return create(element, nullptr, story);
 }
 
-ArcGuid arc_create_polyline(rust::Slice<const double> points, double story) {
+ArcGuid arc_create_polyline(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                            double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_PolyLineID, nullptr);
-    element.polyLine.poly = path(points, false, memo.data.coords, memo.data.pends, memo.data.parcs);
+    element.polyLine.poly = path(points, ends, arcs, memo.data.coords, memo.data.pends, memo.data.parcs);
     return create(element, &memo.data, story);
 }
 
@@ -351,11 +371,13 @@ ArcGuid arc_create_arc(bool circle, double x, double y, double radius, double be
     return create(element, nullptr, story);
 }
 
-ArcGuid arc_create_fill(rust::Slice<const double> points, double story) {
+ArcGuid arc_create_fill(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                        double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_HatchID, nullptr);
-    element.hatch.poly = path(points, true, memo.data.coords, memo.data.pends, memo.data.parcs);
+    element.hatch.poly = path(points, ends, arcs, memo.data.coords, memo.data.pends, memo.data.parcs);
     return create(element, &memo.data, story);
 }
 
@@ -366,20 +388,9 @@ ArcGuid arc_create_text(double x, double y, rust::Str content, double size, doub
     Memo memo;
     toolDefaults(element, API_TextID, nullptr);
     element.text.loc = {x, y};
-    element.text.nonBreaking = true; // no wrapping width to choose
-    element.text.multiStyle = false;
     set(element.text.size, size);
     set(element.text.angle, angle);
-    const GS::UniString text = arc::uni(content);
-#if defined(ServerMainVers_2800)
-    memo.data.textContent = new GS::UniString(text);
-#else
-    element.text.charCode = CC_UniCode;
-    memo.data.textContent = BMhAllClear((text.GetLength() + 1) * sizeof(GS::uchar_t));
-    if (memo.data.textContent == nullptr)
-        throw std::runtime_error("out of memory");
-    GS::ucscpy(reinterpret_cast<GS::uchar_t *>(*memo.data.textContent), text.ToUStr().Get());
-#endif
+    setText(element.text, memo.data, content);
     return create(element, &memo.data, story);
 }
 
@@ -425,6 +436,140 @@ ArcGuid arc_create_opening(bool door, const ArcGuid &wall, rust::Str name, doubl
     element.window.owner = owner.header.guid;
     arc::check(ACAPI_Element_CreateExt(&element, &memo.data, 1UL, &marker.data));
     return arc::fromApi(element.header.guid);
+}
+
+ArcGuid arc_create_mesh(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> heights, double level, double story) {
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_MeshID, nullptr);
+    element.mesh.poly = path(points, ends, {}, memo.data.coords, memo.data.pends, memo.data.parcs);
+    drop(memo.data.meshPolyZ);
+    memo.data.meshPolyZ = allocate<double>(heights.size() + 1);
+    for (std::size_t i = 0; i < heights.size(); ++i)
+        (*memo.data.meshPolyZ)[i + 1] = heights[i];
+    set(element.mesh.level, level);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_shell(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
+                        rust::Slice<const double> arcs,
+                         double x1, double y1, double x2, double y2, double level, double thickness, double story) {
+    if (x1 == x2 && y1 == y2)
+        throw std::runtime_error("a shell needs two different points to be extruded between");
+    API_Element element = {};
+    Memo memo;
+    element.shell.shellClass = API_ExtrudedShellID;
+    toolDefaults(element, API_ShellID, nullptr);
+    API_ExtrudedShellData &shell = element.shell.u.extrudedShell;
+    API_ShellShapeData &profile = memo.data.shellShapes[0];
+    shell.shellShape = path(points, ends, arcs, profile.coords, profile.pends, profile.parcs);
+    // Every edge of the profile makes a surface.
+    profile.bodyFlags = allocate<bool>(shell.shellShape.nCoords + 1);
+    for (Int32 i = 1; i <= shell.shellShape.nCoords; ++i)
+        (*profile.bodyFlags)[i] = true;
+    shell.begC.x = x1;
+    shell.begC.y = y1;
+    shell.extrusionVector.x = x2 - x1;
+    shell.extrusionVector.y = y2 - y1;
+    shell.extrusionVector.z = 0.0;
+    set(element.shell.shellBase.level, level);
+    set(element.shell.shellBase.thickness, thickness);
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_skylight(const ArcGuid &roof, rust::Str name, double x, double y, double level, double width,
+                            double height) {
+    const API_Elem_Head owner = headerOf(roof);
+#if defined(ServerMainVers_2600)
+    const API_ElemTypeID ownerType = owner.type.typeID;
+#else
+    const API_ElemTypeID ownerType = owner.typeID;
+#endif
+    if (ownerType != API_RoofID && ownerType != API_ShellID)
+        throw std::runtime_error("skylights can only be created in a roof or a shell");
+
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_SkylightID, &memo.data);
+    API_OpeningBaseType &opening = element.skylight.openingBase;
+    if (!name.empty()) {
+        double partWidth = 0, partHeight = 0;
+        opening.libInd = useLibraryPart(APILib_SkylightID, name, memo.data, partWidth, partHeight);
+        opening.width = partWidth;
+        opening.height = partHeight;
+    }
+    set(opening.width, width);
+    set(opening.height, height);
+    element.skylight.owner = owner.guid;
+    element.skylight.anchorPosition = {x, y};
+    set(element.skylight.anchorLevel, level);
+    return create(element, &memo.data, std::nan(""));
+}
+
+ArcGuid arc_create_label(double x, double y, double midX, double midY, double endX, double endY,
+                         bool defaultPosition, rust::Str content, bool attached, const ArcGuid &parent, double story) {
+    API_Element element = {};
+    Memo memo;
+    API_Guid owner = APINULLGuid;
+    if (attached) {
+        const API_Elem_Head header = headerOf(parent);
+        owner = header.guid;
+        // The tool keeps separate settings for each type of labelled element.
+#if defined(ServerMainVers_2600)
+        element.label.parentType = header.type;
+#else
+        element.label.parentType = header.typeID;
+#endif
+    }
+    toolDefaults(element, API_LabelID, &memo.data);
+    element.label.parent = owner;
+    element.label.begC = {x, y};
+    element.label.midC = {midX, midY};
+    element.label.endC = {endX, endY};
+    element.label.createAtDefaultPosition = defaultPosition;
+    if (element.label.labelClass == APILblClass_Text) {
+        if (!content.empty())
+            setText(element.label.u.text, memo.data, content);
+        element.label.u.text.nonBreaking = true;
+    } else if (!content.empty()) {
+        throw std::runtime_error("set the Label tool to a text label to give a label its text");
+    }
+    return create(element, &memo.data, story);
+}
+
+ArcGuid arc_create_dimension(rust::Slice<const double> points, double x, double y, double dx, double dy,
+                             double story) {
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_DimensionID, &memo.data);
+    API_DimensionType &dimension = element.dimension;
+    const std::size_t count = points.size() / 4;
+    dimension.defStaticDim = true;
+    dimension.nDimElem = static_cast<Int32>(count);
+    dimension.refC = {x, y};
+    dimension.direction.x = dx;
+    dimension.direction.y = dy;
+    drop(memo.data.dimElems);
+    memo.data.dimElems = allocate<API_DimElem>(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        API_DimElem &item = (*memo.data.dimElems)[i];
+        item.base.loc = {points[4 * i], points[4 * i + 1]};
+        item.note = dimension.defNote;
+        item.note.contentUStr = nullptr; // each would be freed with the memo
+        item.witnessVal = dimension.defWitnessVal;
+        item.witnessForm = dimension.defWitnessForm;
+#if defined(ServerMainVers_3000)
+        item.witnessExtensionLinePen = dimension.defWitnessExtensionLinePen;
+        item.witnessExtensionLineType = dimension.defWitnessExtensionLineType;
+        item.witnessExtensionGap = dimension.defWitnessExtensionGap;
+        item.witnessExtensionGapSize = dimension.defWitnessExtensionGapSize;
+        item.witnessOverrideExtension = dimension.defWitnessOverrideExtension;
+#endif
+        item.fixedPos = true;
+        item.pos = {points[4 * i + 2], points[4 * i + 3]};
+    }
+    return create(element, &memo.data, story);
 }
 
 ArcGuid arc_group(rust::Slice<const ArcGuid> guids) {

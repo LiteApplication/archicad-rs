@@ -104,8 +104,8 @@ pub use addon::Addon;
 pub use addon::declares_menu_id as __declares_menu_id;
 pub use create::composite;
 pub use create::{
-    Arc, Beam, Circle, Column, Door, Fill, Line, Object, Polyline, Roof, Slab, Text, Wall, Window,
-    Zone,
+    Arc, Beam, Circle, Column, CurvedEdge, Door, Fill, Label, Line, LinearDimension, Mesh, Object,
+    Polyline, Roof, Shell, Skylight, Slab, Text, Wall, Window, Zone,
 };
 pub use error::{Error, Result};
 pub use guid::Guid;

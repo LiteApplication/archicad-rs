@@ -7,10 +7,14 @@
 //!
 //! | | Types |
 //! |---|---|
-//! | Structure | [`Wall`], [`Column`], [`Beam`], [`Slab`], [`Roof`], [`Zone`] |
-//! | In a wall | [`Window`], [`Door`] |
+//! | Structure | [`Wall`], [`Column`], [`Beam`], [`Slab`], [`Roof`], [`Shell`], [`Mesh`], [`Zone`] |
+//! | In a wall or roof | [`Window`], [`Door`], [`Skylight`] |
 //! | Libraries | [`Object`] |
 //! | 2D | [`Line`], [`Polyline`], [`Arc`], [`Circle`], [`Fill`], [`Text`] |
+//! | Annotation | [`Label`], [`LinearDimension`] |
+//!
+//! Outlines of slabs, roofs, zones and fills can have holes, and their edges can be arcs
+//! (see [`CurvedEdge`]).
 //!
 //! Archicad add-ons cannot define new element types. For something of your own, build it
 //! from these and mark the parts with [`composite`].
@@ -31,14 +35,18 @@
 use crate::native;
 use crate::{Error, Guid, Result};
 
+mod annotation;
 pub mod composite;
 mod drafting;
 mod opening;
+mod polygon;
 mod structure;
 
+pub use annotation::{Label, LinearDimension};
 pub use drafting::{Arc, Circle, Fill, Line, Polyline, Text};
-pub use opening::{Door, Window};
-pub use structure::{Beam, Roof, Slab, Zone};
+pub use opening::{Door, Skylight, Window};
+pub use polygon::CurvedEdge;
+pub use structure::{Beam, Mesh, Roof, Shell, Slab, Zone};
 
 /// A straight wall.
 #[derive(Debug, Clone, Default)]
@@ -130,18 +138,4 @@ fn number(value: Option<f64>) -> f64 {
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 fn story(value: Option<i16>) -> f64 {
     number(value.map(f64::from))
-}
-
-/// Points as the x, y, x, y... list that crosses into C++.
-#[cfg_attr(not(archicad_native), allow(dead_code))]
-fn flat(points: &[(f64, f64)]) -> Vec<f64> {
-    points.iter().flat_map(|&(x, y)| [x, y]).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn points_are_flattened_in_order() {
-        assert_eq!(super::flat(&[(1.0, 2.0), (3.0, 4.0)]), [1.0, 2.0, 3.0, 4.0]);
-    }
 }
