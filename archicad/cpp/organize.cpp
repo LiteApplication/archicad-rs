@@ -3,6 +3,9 @@
 
 #include "Location.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 // Archicad 27 renamed most functions; 25 and 26 go through the older dispatchers.
 #if defined(ServerMainVers_2700)
 #define ARC_MARKUP(name) ACAPI_Markup_##name
@@ -53,6 +56,55 @@ API_StoryCmdType storyCommand(API_StoryCmdID action, std::int16_t index) {
 
 void setStoryName(API_StoryCmdType &command, rust::Str name) {
     GS::ucsncpy(command.uName, arc::uni(name).ToUStr().Get(), API_UniLongNameLen - 1);
+}
+
+// The stories from the lowest up, possibly followed by a virtual one at the level where the
+// top story ends.
+struct StoryList {
+    std::vector<API_StoryType> records;
+    std::size_t count = 0; // without the virtual one
+
+    // The position of the story with this floor id, which unlike its index never changes; or
+    // `count`.
+    std::size_t find(short floorId) const {
+        std::size_t i = 0;
+        while (i < count && records[i].floorId != floorId)
+            ++i;
+        return i;
+    }
+
+    // NaN where nothing above the story tells.
+    double height(std::size_t i) const {
+        return i + 1 < records.size() ? records[i + 1].level - records[i].level : std::nan("");
+    }
+};
+
+StoryList storyList() {
+    API_StoryInfo info = {};
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_ProjectSetting_GetStorySettings(&info));
+#else
+    arc::check(ACAPI_Environment(APIEnv_GetStorySettingsID, &info));
+#endif
+    StoryList list;
+    if (info.data != nullptr) {
+        const std::size_t size = BMGetHandleSize(reinterpret_cast<GSHandle>(info.data)) / sizeof(API_StoryType);
+        list.records.assign(*info.data, *info.data + size);
+        list.count = (std::min)(size, static_cast<std::size_t>(info.lastStory - info.firstStory + 1));
+    }
+    BMKillHandle(reinterpret_cast<GSHandle *>(&info.data));
+    return list;
+}
+
+// Sets the height of the story with this floor id, unless it has it already.
+void keepHeight(short floorId, double height) {
+    const StoryList list = storyList();
+    const std::size_t at = list.find(floorId);
+    if (at == list.count || std::abs(list.height(at) - height) < 1e-6)
+        return;
+    API_StoryCmdType command = storyCommand(APIStory_SetHeight, list.records[at].index);
+    command.height = height;
+    changeStory(command);
 }
 
 // Attributes
@@ -139,7 +191,30 @@ void arc_insert_story(std::int16_t index, bool above, rust::Str name, double hei
     API_StoryCmdType command = storyCommand(above ? APIStory_InsAbove : APIStory_InsBelow, index);
     command.height = height;
     setStoryName(command, name);
+
+    // Archicad can give the height asked for to the story inserted above, not to the new one.
+    // So both are set afterwards.
+    const StoryList before = storyList();
+    short reference = 0;
+    double referenceHeight = std::nan("");
+    for (std::size_t i = 0; above && i < before.count; ++i) {
+        if (before.records[i].index == index) {
+            reference = before.records[i].floorId;
+            referenceHeight = before.height(i);
+        }
+    }
     changeStory(command);
+
+    const StoryList after = storyList();
+    for (std::size_t i = 0; i < after.count; ++i) {
+        const short floorId = after.records[i].floorId;
+        if (before.find(floorId) == before.count) {
+            keepHeight(floorId, height);
+            break;
+        }
+    }
+    if (!std::isnan(referenceHeight))
+        keepHeight(reference, referenceHeight);
 }
 
 void arc_rename_story(std::int16_t index, rust::Str name) {
@@ -391,6 +466,7 @@ rust::Vec<ArcLibraryPart> arc_library_parts() {
     arc::check(ACAPI_LibPart_GetNum(&count));
 #endif
     rust::Vec<ArcLibraryPart> out;
+    arc::LibKinds known;
     for (Int32 i = 1; i <= count; ++i) {
         API_LibPart part = {};
         part.index = i;
@@ -406,7 +482,9 @@ rust::Vec<ArcLibraryPart> arc_library_parts() {
         item.index = part.index;
         item.name = arc::str(GS::UniString(part.docu_UName));
         item.file = arc::str(GS::UniString(part.file_UName));
-        item.kind = static_cast<std::int32_t>(part.typeID);
+        item.kind = static_cast<std::int32_t>(arc::kindOf(part, known));
+        item.id = arc::str(GS::UniString(part.ownUnID));
+        item.parent_id = arc::str(GS::UniString(part.parentUnID));
         item.placeable = part.isPlaceable;
         item.missing = part.missingDef;
         out.push_back(std::move(item));
@@ -451,7 +529,16 @@ rust::Vec<ArcHotlink> arc_hotlinks() {
     return out;
 }
 
+// Archicad crashes on an id that is no hotlink's.
+static void requireHotlink(const ArcGuid &guid) {
+    for (const ArcHotlink &hotlink : arc_hotlinks())
+        if (arc::toApi(hotlink.guid) == arc::toApi(guid))
+            return;
+    throw std::runtime_error("there is no hotlink with this id");
+}
+
 void arc_update_hotlink(const ArcGuid &guid) {
+    requireHotlink(guid);
 #if defined(ServerMainVers_2700)
     const API_Guid node = arc::toApi(guid);
     arc::check(ACAPI_Hotlink_UpdateHotlinkCache(&node));
@@ -461,6 +548,7 @@ void arc_update_hotlink(const ArcGuid &guid) {
 }
 
 void arc_break_hotlink(const ArcGuid &guid) {
+    requireHotlink(guid);
 #if defined(ServerMainVers_2700)
     const API_Guid node = arc::toApi(guid);
     arc::check(ACAPI_Hotlink_BreakHotlinkNode(&node));
@@ -470,6 +558,7 @@ void arc_break_hotlink(const ArcGuid &guid) {
 }
 
 void arc_delete_hotlink(const ArcGuid &guid) {
+    requireHotlink(guid);
 #if defined(ServerMainVers_2700)
     const API_Guid node = arc::toApi(guid);
     arc::check(ACAPI_Hotlink_DeleteHotlinkNode(&node));

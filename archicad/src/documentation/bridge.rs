@@ -35,6 +35,12 @@ pub(super) mod ffi {
         id: ArcGuid,
     }
 
+    struct ArcDocImage {
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+    }
+
     extern "Rust" {
         fn arc_publishing_file(id: &str, content: i32, path: &str) -> String;
         fn arc_publishing_shutdown();
@@ -82,9 +88,20 @@ pub(super) mod ffi {
             bottom: f64,
         ) -> Result<()>;
         fn arc_doc_export_image(path: &str, format: i32) -> Result<()>;
+        fn arc_doc_show_floor_plan(
+            whole: bool,
+            x_min: f64,
+            y_min: f64,
+            x_max: f64,
+            y_max: f64,
+        ) -> Result<()>;
+        fn arc_doc_show_3d() -> Result<()>;
+        fn arc_doc_save_3d_image(path: &str) -> Result<bool>;
+        fn arc_doc_capture_window() -> Result<ArcDocImage>;
         fn arc_doc_ifc_translators() -> Result<Vec<String>>;
         fn arc_doc_export_ifc(path: &str, translator: &str, elements: i32) -> Result<()>;
         fn arc_doc_print() -> Result<()>;
+        fn arc_doc_is_demo() -> Result<bool>;
         fn arc_doc_print_with(
             area: i32,
             scale: i32,

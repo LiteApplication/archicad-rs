@@ -26,4 +26,9 @@ menu = [
     { id = "upstairs", label = "Move the selection one story up" },
     { id = "reverse", label = "Reverse the selected walls" },
     { id = "hole", label = "Cut holes in the selected slabs" },
+    { id = "ridge", label = "Draw a level line across the selected meshes" },
+    { id = "widen-shells", label = "Widen the profiles of the selected shells" },
+    { id = "pierce-shells", label = "Cut a hole through the selected shells" },
+    { id = "trim-shells", label = "Trim the selected shells to a square" },
+    { id = "clear-shells", label = "Remove the holes of the selected shells" },
 ]

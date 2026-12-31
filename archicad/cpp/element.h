@@ -3,6 +3,8 @@
 
 struct ElementData;
 struct OutlineData;
+struct MeshData;
+struct ShellData;
 enum class EditCommand : ::std::uint8_t;
 
 ElementData arc_element_info(const ArcGuid &guid);
@@ -20,3 +22,12 @@ void arc_element_change_opening(const ArcGuid &guid, rust::Slice<const double> v
 OutlineData arc_element_outline(const ArcGuid &guid);
 void arc_element_set_outline(const ArcGuid &guid, rust::Slice<const double> coords,
                              rust::Slice<const std::int32_t> ends, rust::Slice<const double> arcs);
+MeshData arc_element_mesh(const ArcGuid &guid);
+void arc_element_set_mesh(const ArcGuid &guid, const OutlineData &outline, rust::Slice<const double> heights,
+                          rust::Slice<const double> lines, rust::Slice<const std::int32_t> line_ends);
+ShellData arc_element_shell(const ArcGuid &guid);
+void arc_element_add_shell_hole(const ArcGuid &guid, const OutlineData &hole);
+void arc_element_remove_shell_hole(const ArcGuid &guid, std::size_t index);
+void arc_element_set_shell_contour(const ArcGuid &guid, const OutlineData &contour);
+void arc_element_set_shell(const ArcGuid &guid, rust::Slice<const OutlineData> profiles,
+                           rust::Slice<const OutlineData> contours);

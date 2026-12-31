@@ -3,12 +3,17 @@
 #include "cpp/documentation.h"
 #include "archicad/src/documentation/bridge.rs.h"
 
+#include "File.hpp"
 #include "Location.hpp"
 #include "RS.hpp"
+#if defined(ServerMainVers_3000)
+#include "NativeImage.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <type_traits>
 #include <utility>
 
 namespace {
@@ -194,6 +199,67 @@ void print(const API_PrintPars *pars) {
 #endif
 }
 
+// ---- Windows and pictures ----
+
+void changeWindow(API_WindowTypeID type) {
+    API_WindowInfo info = {};
+    info.typeID = type;
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_Window_ChangeWindow(&info));
+#else
+    arc::check(ACAPI_Automate(APIDo_ChangeWindowID, &info));
+#endif
+}
+
+// Zooms the front window; without a box it fits everything in the window.
+void zoom(API_Box *box) {
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_View_Zoom(box));
+#else
+    arc::check(ACAPI_Automate(APIDo_ZoomID, box));
+#endif
+}
+
+#if defined(WINDOWS)
+std::int64_t clientArea(HWND window) {
+    RECT r = {};
+    if (!GetClientRect(window, &r))
+        return 0;
+    return static_cast<std::int64_t>(r.right) * r.bottom;
+}
+
+struct Canvas {
+    HWND window;
+    std::int64_t area;
+};
+
+// The drawing area is the window inside Archicad's main window that shows the most of itself:
+// its size less what its own child windows cover.
+BOOL CALLBACK findCanvas(HWND window, LPARAM data) {
+    if (!IsWindowVisible(window))
+        return TRUE;
+    std::int64_t area = clientArea(window);
+    for (HWND child = GetWindow(window, GW_CHILD); child != nullptr; child = GetWindow(child, GW_HWNDNEXT))
+        if (IsWindowVisible(child))
+            area -= clientArea(child);
+    Canvas &best = *reinterpret_cast<Canvas *>(data);
+    if (area > best.area)
+        best = {window, area};
+    return TRUE;
+}
+
+struct WindowDC {
+    HWND window;
+    HDC dc;
+    explicit WindowDC(HWND w) : window(w), dc(GetDC(w)) {}
+    ~WindowDC() {
+        if (dc != nullptr)
+            ReleaseDC(window, dc);
+    }
+    WindowDC(const WindowDC &) = delete;
+};
+#endif
+
 // ---- Publisher formats ----
 
 // Items: the number of formats, then four per format (id, label, extension, MIME type).
@@ -267,9 +333,10 @@ rust::Vec<ArcDocSet> arc_doc_publisher_sets() {
         const API_NavigatorItem root = navigatorItem(set.rootGuid, API_PublisherSets);
         ArcDocSet item;
         item.id = arc::fromApi(set.rootGuid);
-        item.name = arc::str(GS::UniString(root.uName));
+        // The set's own name: the one of its root item can read as "???".
+        item.name = arc::str(GS::UniString(set.name));
         if (item.name.empty())
-            item.name = arc::str(GS::UniString(set.name));
+            item.name = arc::str(GS::UniString(root.uName));
         out.push_back(std::move(item));
     }
     return out;
@@ -287,11 +354,26 @@ void arc_doc_open_view(const ArcGuid &id) {
 #endif
 }
 
+namespace {
+
+// The folder the Navigator shows as the view map. The set's root is above it, and what is put
+// straight into the root can be neither deleted nor moved.
+API_Guid viewMapTop() {
+    const API_Guid root = navigatorSet(API_PublicViewMap, nullptr).rootGuid;
+    API_Guid top = root;
+    for (const ArcDocItem &item : tree(root, API_PublicViewMap))
+        if (item.depth == 0)
+            top = arc::toApi(item.id);
+    return top;
+}
+
+} // namespace
+
 ArcGuid arc_doc_save_view(const ArcGuid &source, const ArcGuid &folder, rust::Str name) {
     API_Guid from = arc::toApi(source);
     API_Guid parent = arc::toApi(folder);
     if (parent == APINULLGuid)
-        parent = navigatorSet(API_PublicViewMap, nullptr).rootGuid;
+        parent = viewMapTop();
     API_Guid created = APINULLGuid;
 #if defined(ServerMainVers_2700)
     arc::check(ACAPI_Navigator_CloneProjectMapItemToViewMap(&from, &parent, &created));
@@ -309,7 +391,7 @@ ArcGuid arc_doc_save_view(const ArcGuid &source, const ArcGuid &folder, rust::St
 ArcGuid arc_doc_new_folder(const ArcGuid &parent, rust::Str name) {
     API_Guid under = arc::toApi(parent);
     if (under == APINULLGuid)
-        under = navigatorSet(API_PublicViewMap, nullptr).rootGuid;
+        under = viewMapTop();
     API_NavigatorItem item = {};
     item.mapId = API_PublicViewMap;
     item.itemType = API_FolderNavItem;
@@ -319,9 +401,7 @@ ArcGuid arc_doc_new_folder(const ArcGuid &parent, rust::Str name) {
 #if defined(ServerMainVers_2700)
     arc::check(ACAPI_Navigator_NewNavigatorView(&item, nullptr, &into));
 #else
-    // "parent and child guids": the second one, null, is the sibling to follow.
-    GS::Guid place[2] = {into, GS::Guid()};
-    arc::check(ACAPI_Navigator(APINavigator_NewNavigatorViewID, &item, nullptr, place));
+    arc::check(ACAPI_Navigator(APINavigator_NewNavigatorViewID, &item, nullptr, &into));
 #endif
     return arc::fromApi(item.guid);
 }
@@ -393,7 +473,11 @@ ArcGuid arc_doc_create_master_layout(rust::Str name, double width, double height
 ArcGuid arc_doc_create_layout(rust::Str name, const ArcGuid &master) {
     API_DatabaseUnId masterId = {};
     masterId.elemSetId = arc::toApi(master);
-    API_LayoutInfo settings = {};
+    // Archicad refuses a layout without a paper size, so it starts from the master's settings.
+    API_LayoutInfo settings = layoutSettings(masterId);
+    delete settings.customData;
+    settings.customData = nullptr;
+    std::memset(settings.layoutName, 0, sizeof(settings.layoutName));
 #if defined(ServerMainVers_2600)
     copyName(settings.layoutName, name);
 #else
@@ -448,6 +532,8 @@ ArcGuid arc_doc_place_drawing(const ArcGuid &view, double x, double y) {
     element.drawing.pos.x = x;
     element.drawing.pos.y = y;
     element.drawing.anchorPoint = APIAnc_LB;
+    // Otherwise `pos` is where the source's own origin goes, not the corner.
+    element.drawing.useOwnOrigoAsAnchor = false;
     element.drawing.ratio = 1.0;
     API_ElementMemo memo = {};
     arc::check(ACAPI_Element_Create(&element, &memo));
@@ -543,6 +629,113 @@ void arc_doc_export_image(rust::Str path, std::int32_t kind) {
     saveAs(types[kind], path, format);
 }
 
+void arc_doc_show_floor_plan(bool whole, double xMin, double yMin, double xMax, double yMax) {
+    changeWindow(APIWind_FloorPlanID);
+    API_Box box = {};
+    box.xMin = xMin;
+    box.yMin = yMin;
+    box.xMax = xMax;
+    box.yMax = yMax;
+    zoom(whole ? nullptr : &box);
+}
+
+void arc_doc_show_3d() {
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_View_ShowAllIn3D());
+#else
+    arc::check(ACAPI_Automate(APIDo_ShowAllIn3DID));
+#endif
+    changeWindow(APIWind_3DModelID);
+    zoom(nullptr);
+}
+
+bool arc_doc_save_3d_image(rust::Str path) {
+#if defined(ServerMainVers_3000)
+    if (currentDatabase().typeID != APIWind_3DModelID)
+        return false;
+    NewDisplay::NativeImage image;
+    if (ACAPI_View_GetCurrentImage(image, API_ImageSource::From3DWindow) != NoError)
+        return false;
+    IO::File file(location(path), IO::File::Create);
+    arc::check(file.Open(IO::File::WriteEmptyMode));
+    const bool written = image.Encode(file, NewDisplay::NativeImage::PNG);
+    arc::check(file.Close());
+    if (!written)
+        throw std::runtime_error("the picture of the 3D window could not be encoded");
+    return true;
+#else
+    static_cast<void>(path);
+    return false;
+#endif
+}
+
+ArcDocImage arc_doc_capture_window() {
+#if defined(WINDOWS)
+    const HWND main = ACAPI_GetMainWindow();
+    if (main == nullptr)
+        throw std::runtime_error("Archicad has no main window");
+    Canvas canvas = {main, 0};
+    EnumChildWindows(main, findCanvas, reinterpret_cast<LPARAM>(&canvas));
+
+    // Paint now, so the window holds the current picture.
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_View_Redraw());
+#else
+    arc::check(ACAPI_Automate(APIDo_RedrawID));
+#endif
+    RedrawWindow(canvas.window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    GdiFlush();
+
+    RECT client = {};
+    if (!GetClientRect(canvas.window, &client) || client.right <= 0 || client.bottom <= 0)
+        throw std::runtime_error("the drawing window has no size (is Archicad minimized?)");
+    const int width = client.right;
+    const int height = client.bottom;
+
+    // The window's own device context, never the screen's.
+    const WindowDC source(canvas.window);
+    if (source.dc == nullptr)
+        throw std::runtime_error("the drawing window cannot be read");
+    const std::unique_ptr<std::remove_pointer_t<HDC>, decltype(&DeleteDC)> memory(CreateCompatibleDC(source.dc),
+                                                                                  &DeleteDC);
+    const std::unique_ptr<std::remove_pointer_t<HBITMAP>, decltype(&DeleteObject)> bitmap(
+        CreateCompatibleBitmap(source.dc, width, height), &DeleteObject);
+    if (memory == nullptr || bitmap == nullptr)
+        throw std::runtime_error("no memory for a picture of the window");
+    const HGDIOBJ previous = SelectObject(memory.get(), bitmap.get());
+    const BOOL copied = BitBlt(memory.get(), 0, 0, width, height, source.dc, 0, 0, SRCCOPY);
+    // GetDIBits wants the bitmap out of every device context.
+    SelectObject(memory.get(), previous);
+    if (!copied)
+        throw std::runtime_error("copying the drawing window failed");
+
+    BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height; // top row first
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    std::vector<std::uint8_t> bgrx(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4);
+    if (GetDIBits(memory.get(), bitmap.get(), 0, static_cast<UINT>(height), bgrx.data(), &info, DIB_RGB_COLORS) !=
+        height)
+        throw std::runtime_error("reading the picture of the window failed");
+
+    ArcDocImage out;
+    out.width = static_cast<std::uint32_t>(width);
+    out.height = static_cast<std::uint32_t>(height);
+    out.rgb.reserve(bgrx.size() / 4 * 3);
+    for (std::size_t i = 0; i < bgrx.size(); i += 4) {
+        out.rgb.push_back(bgrx[i + 2]);
+        out.rgb.push_back(bgrx[i + 1]);
+        out.rgb.push_back(bgrx[i]);
+    }
+    return out;
+#else
+    throw std::runtime_error("capturing a window is only available on Windows");
+#endif
+}
+
 rust::Vec<rust::String> arc_doc_ifc_translators() {
     rust::Vec<rust::String> out;
     for (const API_IFCTranslatorIdentifier &translator : ifcTranslators())
@@ -567,6 +760,18 @@ void arc_doc_export_ifc(rust::Str path, rust::Str translator, std::int32_t eleme
 }
 
 void arc_doc_print() { print(nullptr); }
+
+bool arc_doc_is_demo() {
+#if defined(ServerMainVers_2700)
+    return (ACAPI_Licensing_GetProtectionMode() & APIPROT_DEMO_MASK) != 0;
+#elif defined(ServerMainVers_2600)
+    return (ACAPI_Protection_GetProtectionMode() & APIPROT_DEMO_MASK) != 0;
+#else
+    API_ProtectionInfo info;
+    arc::check(ACAPI_Environment(APIEnv_ProtectionDataID, &info));
+    return (info.protMode & APIPROT_DEMO_MASK) != 0;
+#endif
+}
 
 void arc_doc_print_with(std::int32_t area, std::int32_t scale, bool fit, bool grid, bool black) {
     API_PrintPars pars = {};

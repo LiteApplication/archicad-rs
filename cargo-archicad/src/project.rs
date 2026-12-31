@@ -73,6 +73,9 @@ pub struct Integration {
     pub classification_visibility: bool,
     pub settings_dialogs: Vec<String>,
     pub settings_page: Option<SettingsPage>,
+    pub info_box_page: Option<SettingsPage>,
+    pub attribute_page: Option<SettingsPage>,
+    pub project_data_handlers: bool,
     pub file_types: Vec<FileType>,
     pub publish_formats: Vec<PublishFormat>,
 }
@@ -146,13 +149,14 @@ const SETTINGS_TOOLS: [&str; 17] = [
     "railing",
 ];
 
-/// A page of fields added to tool settings dialogs.
+/// A page of fields added to tool settings dialogs, the Info Box or attribute settings dialogs.
 #[derive(Debug, PartialEq)]
 pub struct SettingsPage {
     pub title: String,
-    /// One of the names in `icons`.
+    /// One of the names in `icons`; empty for the Info Box.
     pub icon: String,
-    pub tools: Vec<String>,
+    /// The tools, or the attribute types of an attribute page.
+    pub targets: Vec<String>,
     pub fields: Vec<PageField>,
 }
 
@@ -165,8 +169,12 @@ pub struct PageField {
     pub options: Vec<String>,
 }
 
-fn settings_page(config: &Value) -> Result<Option<SettingsPage>> {
-    let page = &config["settings-page"];
+/// The attribute types with custom pages, as cpp/integration.cpp of `archicad` names them.
+const PAGE_ATTRIBUTES: [&str; 2] = ["surface", "building-material"];
+
+/// Reads `settings-page`, `info-box-page` or `attribute-page`.
+fn field_page(config: &Value, key: &str) -> Result<Option<SettingsPage>> {
+    let page = &config[key];
     if page.is_null() {
         return Ok(None);
     }
@@ -175,27 +183,28 @@ fn settings_page(config: &Value) -> Result<Option<SettingsPage>> {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .ok_or(format!("`settings-page` needs {what}"))
+            .ok_or(format!("`{key}` needs {what}"))
     };
-    let mut tools = Vec::new();
-    for tool in page["tools"].as_array().into_iter().flatten() {
-        // Archicad has no custom pages for elements made of other elements.
-        match tool.as_str() {
-            Some(name)
-                if SETTINGS_TOOLS.contains(&name)
-                    && !["curtain-wall", "stair", "railing"].contains(&name) =>
-            {
-                tools.push(name.to_owned());
+    let attributes = key == "attribute-page";
+    let target_key = if attributes { "attributes" } else { "tools" };
+    let mut targets = Vec::new();
+    for target in page[target_key].as_array().into_iter().flatten() {
+        let known = |name: &str| {
+            if attributes {
+                PAGE_ATTRIBUTES.contains(&name)
+            } else {
+                // Archicad has no custom pages for elements made of other elements.
+                SETTINGS_TOOLS.contains(&name)
+                    && !["curtain-wall", "stair", "railing"].contains(&name)
             }
-            _ => {
-                return Err(format!(
-                    "`settings-page` cannot be added to the tool {tool}"
-                ));
-            }
+        };
+        match target.as_str() {
+            Some(name) if known(name) => targets.push(name.to_owned()),
+            _ => return Err(format!("`{key}` cannot be added to {target}")),
         }
     }
-    if tools.is_empty() {
-        return Err("`settings-page` needs `tools`".into());
+    if targets.is_empty() {
+        return Err(format!("`{key}` needs `{target_key}`"));
     }
     let mut fields: Vec<PageField> = Vec::new();
     for item in page["fields"].as_array().into_iter().flatten() {
@@ -232,13 +241,20 @@ fn settings_page(config: &Value) -> Result<Option<SettingsPage>> {
             options,
         });
     }
-    if fields.is_empty() || fields.len() > 16 {
-        return Err("`settings-page` needs between 1 and 16 `fields`".into());
+    // The Info Box has room for two columns of two fields.
+    let info_box = key == "info-box-page";
+    let most = if info_box { 4 } else { 16 };
+    if fields.is_empty() || fields.len() > most {
+        return Err(format!("`{key}` needs between 1 and {most} `fields`"));
     }
     Ok(Some(SettingsPage {
         title: text(&page["title"], "a `title`")?,
-        icon: text(&page["icon"], "an `icon`")?,
-        tools,
+        icon: if info_box {
+            String::new()
+        } else {
+            text(&page["icon"], "an `icon`")?
+        },
+        targets,
         fields,
     }))
 }
@@ -300,7 +316,10 @@ fn integration(config: &Value) -> Result<Integration> {
         property_visibility: flag("property-visibility")?,
         classification_visibility: flag("classification-visibility")?,
         settings_dialogs,
-        settings_page: settings_page(config)?,
+        settings_page: field_page(config, "settings-page")?,
+        info_box_page: field_page(config, "info-box-page")?,
+        attribute_page: field_page(config, "attribute-page")?,
+        project_data_handlers: flag("project-data-handlers")?,
         file_types,
         publish_formats: publish_formats(config)?,
     })
@@ -489,10 +508,36 @@ mod tests {
                 "fields": [{ "id": "a", "label": "A", "kind": kind }],
             }})
         };
-        let found = settings_page(&page("wall", "text")).unwrap().unwrap();
+        let read = |config: Value| field_page(&config, "settings-page");
+        let found = read(page("wall", "text")).unwrap().unwrap();
         assert_eq!(found.fields[0].kind, "text");
-        assert!(settings_page(&page("stair", "text")).is_err());
-        assert!(settings_page(&page("wall", "choice")).is_err());
+        assert!(read(page("stair", "text")).is_err());
+        assert!(read(page("wall", "choice")).is_err());
+    }
+
+    #[test]
+    fn info_box_and_attribute_pages_are_read() {
+        let field = |id: &str| serde_json::json!({ "id": id, "label": "A", "kind": "text" });
+        let config = serde_json::json!({
+            "info-box-page": { "title": "Notes", "tools": ["wall"], "fields": [field("a")] },
+            "attribute-page": {
+                "title": "Notes", "icon": "note", "attributes": ["surface"], "fields": [field("a")],
+            },
+        });
+        let found = integration(&config).unwrap();
+        assert_eq!(found.info_box_page.unwrap().icon, "");
+        assert_eq!(found.attribute_page.unwrap().targets, ["surface"]);
+        let many: Vec<Value> = ["a", "b", "c", "d", "e"].map(field).into();
+        let config = serde_json::json!({
+            "info-box-page": { "title": "Notes", "tools": ["wall"], "fields": many },
+        });
+        assert!(integration(&config).is_err());
+        let config = serde_json::json!({
+            "attribute-page": {
+                "title": "Notes", "icon": "note", "attributes": ["layer"], "fields": [field("a")],
+            },
+        });
+        assert!(integration(&config).is_err());
     }
 
     #[test]

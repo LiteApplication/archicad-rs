@@ -1,14 +1,14 @@
 //! Reading and changing elements that already exist. Lengths are in metres and angles
 //! in radians.
 //!
-//! Everything except [`info`], [`outline()`] and [`select`] changes the model: call it inside
-//! [`crate::undoable()`].
+//! Everything except [`info`], [`outline()`], [`mesh_shape`], [`shell_shape`] and [`select`]
+//! changes the model: call it inside [`crate::undoable()`].
 //!
 //! | | |
 //! |---|---|
 //! | Move, turn, mirror, raise | [`move_by`], [`rotate`], [`mirror`], [`elevate`], [`set_story`] |
 //! | Copy | [`duplicate`], [`rotate_copy`], [`mirror_copy`] |
-//! | Reshape | [`Resize`], [`set_ends`], [`set_outline`] |
+//! | Reshape | [`Resize`], [`set_ends`], [`set_outline`], [`set_mesh_shape`], [`set_shell_shape`], [`set_shell_contour`], [`add_shell_hole`], [`remove_shell_hole`] |
 //! | Settings | [`WallChange`], [`SlabChange`], [`ObjectChange`], [`OpeningChange`] |
 //!
 //! ```no_run
@@ -32,13 +32,19 @@
 #[cfg(archicad_native)]
 mod bridge;
 mod change;
+mod mesh;
 mod outline;
+mod shell;
 mod transform;
 
 #[cfg(archicad_native)]
 use bridge::ffi;
 pub use change::{ObjectChange, OpeningChange, SlabChange, WallChange, set_ends};
+pub use mesh::{MeshShape, mesh_shape, set_mesh_shape};
 pub use outline::{Outline, outline, set_outline};
+pub use shell::{
+    ShellShape, add_shell_hole, remove_shell_hole, set_shell_contour, set_shell_shape, shell_shape,
+};
 pub use transform::{duplicate, elevate, mirror, mirror_copy, rotate, rotate_copy, set_story};
 
 use crate::{Error, Guid, Result};

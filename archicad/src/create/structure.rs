@@ -121,7 +121,8 @@ impl Roof {
 /// A zone (room).
 ///
 /// Without an `outline`, Archicad finds the room made by the walls around `at`, and
-/// creating fails if there is none on that story.
+/// creating fails if there is none on that story. Archicad then also shows a warning that the
+/// user has to close.
 #[derive(Debug, Clone, Default)]
 pub struct Zone<'a> {
     /// A point inside the room, where the zone stamp goes.

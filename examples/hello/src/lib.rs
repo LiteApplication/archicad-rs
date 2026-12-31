@@ -25,7 +25,14 @@ archicad::native_only! {
         for guid in archicad::elements(WallID)? {
             let mut header = Elem_Head::new();
             header.pin_mut().set_guid(&guid);
-            element::get_header(header.pin_mut(), 0)?;
+            if let Err(error) = element::get_header(header.pin_mut(), 0) {
+                let error = archicad::Error::from(error);
+                // Deleted since it was listed, in Teamwork for example.
+                if matches!(error.name(), Some("APIERR_BADID" | "APIERR_DELETED")) {
+                    continue;
+                }
+                return Err(error);
+            }
             let story = stories
                 .iter()
                 .find(|story| story.index == header.floorInd())

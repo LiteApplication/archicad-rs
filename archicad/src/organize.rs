@@ -44,7 +44,8 @@ pub fn go_to_story(index: i16) -> Result<()> {
     native!(ffi::arc_go_to_story(index))
 }
 
-/// Inserts a story. `height` is in metres. Call it outside [`crate::undoable()`].
+/// Inserts a story of this `height`, in metres. The other stories keep their heights, and
+/// those above move up to make room. Call it outside [`crate::undoable()`].
 pub fn add_story(place: Place, name: &str, height: f64) -> Result<()> {
     check_text(name)?;
     check_height(height)?;
@@ -260,6 +261,7 @@ pub struct Library {
     pub read_only: bool,
 }
 
+/// What a library part is, going by the subtype it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PartKind {
     Window,
@@ -308,6 +310,10 @@ pub struct LibraryPart {
     pub placeable: bool,
     /// Used by the project but not found in the libraries.
     pub missing: bool,
+    /// Its unique id, as `{main GUID}-{revision GUID}`.
+    pub id: String,
+    /// The unique id of the subtype it belongs to.
+    pub parent_id: String,
 }
 
 /// The libraries of the project.
@@ -351,6 +357,8 @@ pub fn library_parts() -> Result<Vec<LibraryPart>> {
                 kind: PartKind::from_code(p.kind),
                 placeable: p.placeable,
                 missing: p.missing,
+                id: p.id,
+                parent_id: p.parent_id,
             })
             .collect()
     }));

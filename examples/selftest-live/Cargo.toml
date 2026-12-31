@@ -1,0 +1,22 @@
+[package]
+name = "example-selftest-live"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+# The sources are those of the full self test, so that there is one copy of the tests.
+path = "../selftest/src/live.rs"
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Rust Self Test Live"
+description = "The model and data tests of the self test, reloaded from disk on each use"
+developer-id = 1
+local-id = 34
+menu = [
+    { id = "reload", label = "Reload test code" },
+    { id = "all", label = "Reload and run all tests" },
+]

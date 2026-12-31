@@ -26,6 +26,25 @@ pub(super) mod ffi {
         open: bool,
     }
 
+    struct MeshData {
+        outline: OutlineData,
+        /// One height per corner of `outline`.
+        heights: Vec<f64>,
+        /// `x, y, z` of the points of the level lines.
+        lines: Vec<f64>,
+        /// The number of points up to the end of each level line.
+        line_ends: Vec<i32>,
+    }
+
+    struct ShellData {
+        /// Two for a ruled shell, else one.
+        profiles: Vec<OutlineData>,
+        revolved: bool,
+        /// Whether the first of `contours` clips the shell; the others are holes.
+        has_contour: bool,
+        contours: Vec<OutlineData>,
+    }
+
     /// Flat form of `element::Info`; which fields mean something depends on `shape`.
     struct ElementData {
         shape: Shape,
@@ -80,5 +99,22 @@ pub(super) mod ffi {
             ends: &[i32],
             arcs: &[f64],
         ) -> Result<()>;
+        fn arc_element_mesh(guid: &ArcGuid) -> Result<MeshData>;
+        fn arc_element_set_mesh(
+            guid: &ArcGuid,
+            outline: &OutlineData,
+            heights: &[f64],
+            lines: &[f64],
+            line_ends: &[i32],
+        ) -> Result<()>;
+        fn arc_element_shell(guid: &ArcGuid) -> Result<ShellData>;
+        fn arc_element_set_shell(
+            guid: &ArcGuid,
+            profiles: &[OutlineData],
+            contours: &[OutlineData],
+        ) -> Result<()>;
+        fn arc_element_add_shell_hole(guid: &ArcGuid, hole: &OutlineData) -> Result<()>;
+        fn arc_element_remove_shell_hole(guid: &ArcGuid, index: usize) -> Result<()>;
+        fn arc_element_set_shell_contour(guid: &ArcGuid, contour: &OutlineData) -> Result<()>;
     }
 }

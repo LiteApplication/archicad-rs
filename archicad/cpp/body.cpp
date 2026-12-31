@@ -2,7 +2,6 @@
 #include "archicad/src/body/bridge.rs.h"
 
 #include <cmath>
-#include <cstdlib>
 
 namespace {
 // Frees the body and material table that end up in the memo.
@@ -81,7 +80,6 @@ std::uint32_t ArcBody::add_vertex(double x, double y, double z) {
 std::int32_t ArcBody::add_edge(std::uint32_t from, std::uint32_t to) {
     Int32 index = 0;
     arc::check(ACAPI_Body_AddEdge(data, from, to, index));
-    edgeIds.insert(std::abs(index));
     return index;
 }
 
@@ -92,20 +90,14 @@ std::int32_t ArcBody::add_normal(double x, double y, double z) {
     normal.z = z;
     Int32 index = 0;
     arc::check(ACAPI_Body_AddPolyNormal(data, normal, index));
-    normalIds.insert(std::abs(index));
     return index;
 }
 
 void ArcBody::add_polygon(rust::Slice<const std::int32_t> edges, std::int32_t normal, std::int32_t material) {
     GS::Array<Int32> list;
-    for (const std::int32_t edge : edges) {
-        // 0 starts a hole.
-        if (edge != 0 && edgeIds.count(std::abs(edge)) == 0)
-            throw std::runtime_error("the polygon uses an edge of another body");
+    // Rust has checked that the edges and the normal are of this body.
+    for (const std::int32_t edge : edges)
         list.Push(edge);
-    }
-    if (normal != 0 && normalIds.count(std::abs(normal)) == 0)
-        throw std::runtime_error("the polygon uses a normal of another body");
     UInt32 index = 0;
     arc::check(ACAPI_Body_AddPolygon(data, list, normal, surface(material), index));
 }

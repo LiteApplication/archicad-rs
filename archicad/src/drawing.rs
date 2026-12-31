@@ -197,7 +197,8 @@ pub fn of_library_part(index: i32, instance: Option<Guid>) -> Result<Vec<Primiti
     }
 }
 
-/// The story level lines of the section or elevation in the current window.
+/// The story level lines of the section or elevation in the current window. Archicad only
+/// hands them out when its Story Levels are set to show on screen and on print.
 pub fn story_levels() -> Result<Vec<Primitive>> {
     #[cfg(archicad_native)]
     {

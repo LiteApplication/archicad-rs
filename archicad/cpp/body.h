@@ -2,7 +2,6 @@
 #include "cpp/common.h"
 
 #include <memory>
-#include <set>
 
 // The data of a body being edited, released with the object.
 class ArcBody {
@@ -20,9 +19,6 @@ public:
 
 private:
     void *data = nullptr;
-    // Archicad does not document what it does with an index it never handed out.
-    std::set<std::int32_t> edgeIds;
-    std::set<std::int32_t> normalIds;
 };
 
 std::unique_ptr<ArcBody> arc_body_new();

@@ -11,13 +11,14 @@ archicad.workspace = true
 
 [package.metadata.archicad]
 name = "Integration Example"
-description = "A file format, property visibility and settings dialog notifications"
+description = "A file format, property visibility, pages of fields and data conversion"
 # Graphisoft assigns real IDs; these are for local testing and must differ between add-ons.
 developer-id = 1
 local-id = 30
 menu = [
     { id = "toggle", label = "Hide or show custom properties" },
     { id = "notes", label = "Show notes of selected elements" },
+    { id = "suppliers", label = "Show suppliers of surfaces" },
 ]
 icons = [{ name = "note", file = "icons/note.svg" }]
 # A page of your own in the wall and slab settings dialogs.
@@ -26,6 +27,17 @@ settings-page = { title = "Notes", icon = "note", tools = ["wall", "slab"], fiel
     { id = "checked", label = "Checked", kind = "checkbox" },
     { id = "stage", label = "Stage", kind = "choice", options = ["Draft", "Final"] },
 ] }
+# The same note in the Info Box of the wall tool.
+info-box-page = { title = "Notes", tools = ["wall"], fields = [
+    { id = "note", label = "Note", kind = "text" },
+    { id = "checked", label = "Checked", kind = "checkbox" },
+] }
+# A page in the surface and building material settings.
+attribute-page = { title = "Supplier", icon = "note", attributes = ["surface", "building-material"], fields = [
+    { id = "supplier", label = "Supplier", kind = "text" },
+] }
+# Convert the add-on's objects when projects of other versions are opened or saved.
+project-data-handlers = true
 property-visibility = true
 settings-dialogs = ["wall"]
 file-types = [

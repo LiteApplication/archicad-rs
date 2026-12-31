@@ -50,6 +50,8 @@ use crate::{Error, Guid, Result};
 mod bridge;
 #[cfg(archicad_native)]
 use bridge::ffi;
+#[cfg(any(archicad_native, test))]
+mod png;
 
 /// A tree of the Navigator. Publisher sets have their own functions, see [`publisher_sets`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,7 +454,8 @@ pub fn place_drawing(view: Guid, at: (f64, f64)) -> Result<Guid> {
     native!(ffi::arc_doc_place_drawing(&view, at.0, at.1))
 }
 
-/// Updates drawings from their sources. Needs Archicad 26 or newer.
+/// Updates drawings from their sources. Needs Archicad 26 or newer. Call it outside
+/// [`undoable()`](crate::undoable()).
 pub fn update_drawings(drawings: &[Guid]) -> Result<()> {
     if drawings.is_empty() {
         return Ok(());
@@ -509,6 +512,69 @@ pub fn export_image(path: &Path, format: ImageFormat) -> Result<()> {
     native!(ffi::arc_doc_export_image(path, format as i32))
 }
 
+/// Brings the floor plan to the front and zooms it to `area`, the minimum and maximum corner
+/// in metres. `None` fits everything in the window.
+pub fn show_floor_plan(area: Option<((f64, f64), (f64, f64))>) -> Result<()> {
+    if let Some(((x_min, y_min), (x_max, y_max))) = area {
+        let finite = [x_min, y_min, x_max, y_max].iter().all(|v| v.is_finite());
+        if !finite || x_min >= x_max || y_min >= y_max {
+            return Err(Error::Other(
+                "an area goes from its minimum corner to its maximum corner".into(),
+            ));
+        }
+    }
+    let ((x_min, y_min), (x_max, y_max)) = area.unwrap_or_default();
+    native!(ffi::arc_doc_show_floor_plan(
+        area.is_none(),
+        x_min,
+        y_min,
+        x_max,
+        y_max
+    ))
+}
+
+/// Shows the whole model in the 3D window and fits it in.
+pub fn show_3d() -> Result<()> {
+    native!(ffi::arc_doc_show_3d())
+}
+
+/// Writes a PNG of what the drawing window shows to the absolute `path`. Unlike
+/// [`export_image`] this also works in the [demo version](is_demo_version).
+///
+/// The 3D window of Archicad 30 and later is asked for its picture. Otherwise the drawing area
+/// of Archicad's own window is redrawn and read (Windows only); it is an error when that gives
+/// a single color, as an OpenGL window may.
+///
+/// ```no_run
+/// use archicad::documentation;
+///
+/// fn picture(path: &std::path::Path) -> archicad::Result<()> {
+///     documentation::show_floor_plan(Some(((0.0, 0.0), (20.0, 10.0))))?;
+///     documentation::capture_window(path)
+/// }
+/// ```
+pub fn capture_window(path: &Path) -> Result<()> {
+    let path = text(path)?;
+    #[cfg(archicad_native)]
+    {
+        if ffi::arc_doc_save_3d_image(path).map_err(Error::from)? {
+            return Ok(());
+        }
+        let image = ffi::arc_doc_capture_window().map_err(Error::from)?;
+        if png::is_blank(&image.rgb) {
+            return Err(Error::Other("the captured window is blank".into()));
+        }
+        let data = png::encode(image.width, image.height, &image.rgb)
+            .ok_or_else(|| Error::Other("the captured picture has the wrong size".into()))?;
+        std::fs::write(path, data).map_err(|e| Error::Other(e.to_string()))
+    }
+    #[cfg(not(archicad_native))]
+    {
+        let _ = path;
+        Err(Error::NoHost)
+    }
+}
+
 /// The names of the IFC export translators.
 pub fn ifc_translators() -> Result<Vec<String>> {
     native!(ffi::arc_doc_ifc_translators())
@@ -527,6 +593,11 @@ pub fn export_ifc(path: &Path, translator: Option<&str>, elements: IfcElements) 
         translator.unwrap_or(""),
         elements as i32 + 1
     ))
+}
+
+/// Whether this is the demo version of Archicad, which cannot save, export or publish.
+pub fn is_demo_version() -> Result<bool> {
+    native!(ffi::arc_doc_is_demo())
 }
 
 /// Prints the current window with Archicad's current settings.

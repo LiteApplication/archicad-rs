@@ -1,5 +1,7 @@
 //! Native Archicad add-ons in Rust.
 //!
+//! This is an independent project, not affiliated with or endorsed by Graphisoft.
+//!
 //! # Cargo features
 //!
 //! An add-on is built for one Archicad version, chosen with a feature. The crate has its
@@ -76,6 +78,7 @@ macro_rules! native {
 }
 
 mod addon;
+pub mod addons;
 pub mod body;
 pub mod callbacks;
 pub mod commands;
@@ -103,9 +106,10 @@ pub use addon::Addon;
 pub use addon::declares_menu_id as __declares_menu_id;
 pub use create::composite;
 pub use create::{
-    Arc, Beam, Circle, Column, CurtainWall, CurvedEdge, Door, Fill, Label, Line, LinearDimension,
-    Mesh, Object, ObjectDimension, Polyline, Railing, RevolvedShell, Roof, RuledShell, Shell,
-    Skylight, Slab, Stair, Text, Wall, WallThicknessDimension, Window, Zone,
+    Arc, Beam, Circle, Column, CurtainPanel, CurtainWall, CurvedEdge, Door, ElementDimension, Fill,
+    Label, Line, LinearDimension, Mesh, Object, ObjectDimension, Polyline, Railing, RailingPattern,
+    RevolvedShell, Roof, RuledShell, Shell, Skylight, Slab, Stair, StairTurn, Text, Wall,
+    WallThicknessDimension, Winder, WinderMethod, Window, Zone, curtain_wall_panel_types,
 };
 pub use error::{Error, Result};
 pub use guid::Guid;

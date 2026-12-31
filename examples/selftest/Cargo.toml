@@ -1,0 +1,57 @@
+[package]
+name = "example-selftest"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+archicad.workspace = true
+
+[package.metadata.archicad]
+name = "Rust Self Test"
+description = "Exercises the features of archicad-rs and reports what passed"
+developer-id = 1
+local-id = 33
+menu = [
+    { id = "all", label = "Run all automatic tests" },
+    { id = "requests", label = "Run pending test requests" },
+    { id = "ui-dialogs", label = "Dialogs (interactive)" },
+    { id = "ui-palette", label = "Palettes (interactive)" },
+    { id = "ui-pet", label = "Pet palette (interactive)" },
+    { id = "ui-alerts", label = "Message boxes (interactive)" },
+    { id = "ui-input", label = "Input with previews (interactive)" },
+    { id = "ui-hover", label = "Hovering in 3D (interactive)" },
+    { id = "ui-window", label = "Own window (interactive)" },
+    { id = "ui-integration", label = "Prepare integration checks (interactive)" },
+    { id = "ui-visibility", label = "Hide or show properties (interactive)" },
+    { id = "ui-fired", label = "Show what events and handlers fired" },
+]
+icons = [
+    { name = "floor", file = "icons/floor.svg" },
+    { name = "room", file = "icons/room.svg" },
+    { name = "note", file = "icons/note.svg" },
+    { name = "wall", file = "icons/wall.svg", size = 22 },
+    { name = "square", file = "icons/square.svg", size = 22 },
+]
+settings-page = { title = "Selftest", icon = "note", tools = ["wall", "slab"], fields = [
+    { id = "note", label = "Note", kind = "text" },
+    { id = "checked", label = "Checked", kind = "checkbox" },
+    { id = "stage", label = "Stage", kind = "choice", options = ["Draft", "Final"] },
+] }
+info-box-page = { title = "Selftest", tools = ["wall"], fields = [
+    { id = "note", label = "Note", kind = "text" },
+    { id = "checked", label = "Checked", kind = "checkbox" },
+] }
+attribute-page = { title = "Selftest", icon = "note", attributes = ["surface", "building-material"], fields = [
+    { id = "supplier", label = "Supplier", kind = "text" },
+] }
+publish-formats = [{ id = "count", label = "Selftest count", extension = "txt" }]
+project-data-handlers = true
+property-visibility = true
+classification-visibility = true
+settings-dialogs = ["wall", "slab"]
+file-types = [
+    { id = "list", label = "Selftest list", extension = "rsself", methods = ["save", "save-3d", "save-fly-through", "open", "merge", "open-library-part", "import-drawing"] },
+]

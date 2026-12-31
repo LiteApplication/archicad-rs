@@ -217,13 +217,19 @@ pub(crate) mod ffi {
             level: f64,
             columns: &[f64],
             rows: &[f64],
+            panels: &[&str],
+            panel_parts: &[u8],
+            panel_ends: &[i32],
             flipped: f64,
             story: f64,
         ) -> Result<ArcGuid>;
+        fn arc_curtain_wall_panel_types() -> Result<Vec<String>>;
         fn arc_create_stair(
             points: &[f64],
             ends: &[i32],
             arcs: &[f64],
+            turns: &[i32],
+            segments: &[i32],
             height: f64,
             width: f64,
             steps: i32,
@@ -238,11 +244,22 @@ pub(crate) mod ffi {
             arcs: &[f64],
             height: f64,
             level: f64,
+            toprail: f64,
+            handrail: f64,
+            rails: f64,
+            posts: f64,
+            handrail_height: f64,
+            rail_height: f64,
+            post_offset: f64,
+            distribution: f64,
+            pattern_size: f64,
+            inner_posts: f64,
+            inner_post_gap: f64,
             story: f64,
         ) -> Result<ArcGuid>;
         fn arc_create_wall_dimension(wall: &ArcGuid, x: f64, y: f64, story: f64)
         -> Result<ArcGuid>;
-        fn arc_create_object_dimension(
+        fn arc_create_element_dimension(
             elements: &[ArcGuid],
             nearby: &[f64],
             x: f64,

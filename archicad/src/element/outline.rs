@@ -1,4 +1,4 @@
-//! Reading and replacing the shape of slabs, fills, zones and polylines.
+//! Reading and replacing the shape of slabs, fills, zones, polylines and roofs.
 #[cfg(archicad_native)]
 use super::bridge::ffi;
 #[cfg(any(archicad_native, test))]
@@ -28,7 +28,11 @@ pub struct Outline {
     pub curves: Vec<CurvedEdge>,
 }
 
-/// Reads the shape of a slab, fill, zone or polyline.
+/// Reads the shape of a slab, fill, zone, polyline or roof.
+///
+/// For a single-plane roof this is its outline seen from above, for a multi-plane roof its
+/// pivot polygon, as taken by [`create::Roof`](crate::create::Roof). Meshes have
+/// [`mesh_shape`](super::mesh_shape) and shells [`shell_shape`](super::shell_shape).
 pub fn outline(guid: Guid) -> Result<Outline> {
     #[cfg(archicad_native)]
     {
@@ -46,11 +50,13 @@ pub fn outline(guid: Guid) -> Result<Outline> {
     }
 }
 
-/// Replaces the shape of a slab, fill, polyline or zone that was placed by hand. Call it
-/// inside [`crate::undoable()`].
+/// Replaces the shape of a slab, fill, polyline, roof or zone that was placed by hand. Call
+/// it inside [`crate::undoable()`].
 ///
-/// Settings of single edges or corners, such as a slab's custom edge angles, may go back to
-/// those of the element.
+/// Where the number of corners changes, settings of single edges, such as a slab's custom
+/// edge angles, become those of the first edge. A multi-plane roof keeps the settings of the planes over the edges
+/// that stay, and its eaves follow the new pivot polygon unless their contour was drawn by
+/// hand.
 pub fn set_outline(guid: Guid, outline: &Outline) -> Result<()> {
     #[cfg(archicad_native)]
     {
@@ -80,7 +86,7 @@ impl Outline {
     /// (from 1) of the last point of each contour, and `arcs` the first point, second point
     /// and angle of each arc.
     #[cfg_attr(not(any(archicad_native, test)), allow(dead_code))]
-    fn from_flat(coords: &[f64], ends: &[i32], arcs: &[f64], open: bool) -> Outline {
+    pub(super) fn from_flat(coords: &[f64], ends: &[i32], arcs: &[f64], open: bool) -> Outline {
         let (pairs, _) = coords.as_chunks::<2>();
         let (arcs, _) = arcs.as_chunks::<3>();
         let mut out = Outline::default();

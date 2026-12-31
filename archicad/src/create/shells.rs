@@ -78,6 +78,8 @@ impl RevolvedShell {
 
 /// A shell stretched between two profiles, seen in vertical sections at `from` and `to`.
 ///
+/// A profile is open: the ends are not joined, unless the last point repeats the first.
+///
 /// Profile points are (across, up), across being to the right when looking from `from`
 /// to `to`.
 ///

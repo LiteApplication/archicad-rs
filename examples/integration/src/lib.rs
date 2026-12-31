@@ -1,15 +1,17 @@
-//! A file format in the Open and Save dialogs, hidden properties, a settings page and settings
-//! dialog notifications.
+//! A file format in the Open and Save dialogs, hidden properties, pages of fields, settings dialog
+//! notifications and project data conversion.
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use archicad::integration::{self, FileOperation, FileRequest};
+use archicad::callbacks::{self, objects};
+use archicad::integration::{self, AttributeKind, FileOperation, FileRequest, ProjectObject};
 use archicad::{Error, Guid, Result, alert, properties, report};
 
 archicad::menu_addon! {
     load => setup,
     "toggle" => toggle,
     "notes" => notes,
+    "suppliers" => suppliers,
 }
 
 thread_local! {
@@ -28,6 +30,45 @@ fn setup() -> Result<()> {
         let what = if dialog.opened { "opened" } else { "closed" };
         report!("{} settings {what}", dialog.tool)
     })?;
+    // Version 1 of the add-on stored its objects without the leading version byte.
+    integration::on_project_data_upgrade(|version, objects| {
+        report!(
+            "converting {} object(s) of version {version:?}",
+            objects.len()
+        )?;
+        Ok(objects.iter().cloned().map(upgraded).collect())
+    })?;
+    // Older versions of the add-on cannot read the version byte.
+    integration::on_project_data_downgrade(|_version, objects| {
+        Ok(objects.iter().cloned().map(downgraded).collect())
+    })?;
+    integration::on_project_data_merge(merge)?;
+    Ok(())
+}
+
+const DATA: &str = "example-integration";
+
+fn upgraded(mut object: ProjectObject) -> ProjectObject {
+    if object.name == DATA && object.data.first() != Some(&2) {
+        object.data.insert(0, 2);
+    }
+    object
+}
+
+fn downgraded(mut object: ProjectObject) -> ProjectObject {
+    if object.name == DATA && object.data.first() == Some(&2) {
+        object.data.remove(0);
+    }
+    object
+}
+
+/// Keeps the object of the open project, and takes the one of the merged file if there is none.
+fn merge(merged: &[ProjectObject]) -> Result<()> {
+    for object in merged {
+        if object.name == DATA && objects::find(DATA)?.is_none() {
+            objects::create(DATA, &object.data)?;
+        }
+    }
     Ok(())
 }
 
@@ -60,6 +101,17 @@ fn notes() -> Result<()> {
     for element in archicad::selection()? {
         for (field, value) in integration::settings_page_values(element)? {
             report!("{element} {field}: {value}")?;
+        }
+    }
+    Ok(())
+}
+
+/// Reports what was entered on the Supplier page of the surface settings.
+fn suppliers() -> Result<()> {
+    let kind = AttributeKind::Surface;
+    for surface in callbacks::attributes(kind.type_id()?)? {
+        for (field, value) in integration::attribute_page_values(kind, surface.index)? {
+            report!("{} {field}: {value}", surface.name)?;
         }
     }
     Ok(())

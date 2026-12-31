@@ -31,12 +31,19 @@
 //! menu click. With your own [`Addon`](crate::Addon), call these functions in `load` and
 //! register with `addon!(MyAddon, preload)`.
 //!
+//! # Your own changes
+//!
+//! Archicad does not tell an add-on about the changes it makes to elements itself: an element
+//! handler hears what the user and other add-ons do. On Archicad 30, selecting elements or
+//! refreshing visibility from code was not reported at all, not even another add-on doing it,
+//! while view and window changes were.
+//!
 //! # Handlers
 //!
 //! - A handler is `FnMut(&Event) -> archicad::Result<()>`. Errors and panics are written to
 //!   the report window; they never reach Archicad.
 //! - Handlers run on Archicad's main thread, also while one of your menu functions runs, if
-//!   that function does something that raises an event. Do not hold a `RefCell` borrow or a
+//!   that function does something that Archicad reports back. Do not hold a `RefCell` borrow or a
 //!   lock that the handler also takes across calls into Archicad.
 //! - A handler is never re-entered. Events raised while it runs, typically by its own calls,
 //!   are queued and delivered when it returns. A handler that keeps raising its own events is

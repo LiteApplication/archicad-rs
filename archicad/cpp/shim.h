@@ -51,15 +51,22 @@ ArcGuid arc_create_ruled_shell(rust::Slice<const double> points1, rust::Slice<co
                                double y1, double x2, double y2, double level, double thickness, double story);
 ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
                                 rust::Slice<const double> arcs, double height, double level,
-                                rust::Slice<const double> columns, rust::Slice<const double> rows, double flipped,
-                                double story);
+                                rust::Slice<const double> columns, rust::Slice<const double> rows,
+                                rust::Slice<const rust::Str> panels, rust::Slice<const std::uint8_t> panelParts,
+                                rust::Slice<const std::int32_t> panelEnds,
+                                double flipped, double story);
+rust::Vec<rust::String> arc_curtain_wall_panel_types();
 ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                         rust::Slice<const double> arcs, double height, double width, std::int32_t steps,
+                         rust::Slice<const double> arcs, rust::Slice<const std::int32_t> turns,
+                         rust::Slice<const std::int32_t> segments, double height, double width, std::int32_t steps,
                          double riserHeight, double treadDepth, double level, double story);
 ArcGuid arc_create_railing(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                           rust::Slice<const double> arcs, double height, double level, double story);
+                           rust::Slice<const double> arcs, double height, double level, double toprail,
+                           double handrail, double rails, double posts, double handrailHeight, double railHeight,
+                           double postOffset, double distribution, double patternSize, double innerPosts,
+                           double innerPostGap, double story);
 ArcGuid arc_create_wall_dimension(const ArcGuid &wall, double x, double y, double story);
-ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::Slice<const double> nearby, double x,
+ArcGuid arc_create_element_dimension(rust::Slice<const ArcGuid> elements, rust::Slice<const double> nearby, double x,
                                     double y, double dx, double dy, double story);
 ArcGuid arc_group(rust::Slice<const ArcGuid> guids);
 void arc_set_tag(const ArcGuid &guid, rust::Str tag);

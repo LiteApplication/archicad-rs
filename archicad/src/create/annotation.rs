@@ -73,7 +73,7 @@ fn leader(
 /// A linear dimension between points, in the Dimension tool's style.
 ///
 /// It is a static dimension: it does not follow the elements it was measured on. For
-/// ones that do, see [`WallThicknessDimension`] and [`ObjectDimension`].
+/// ones that do, see [`WallThicknessDimension`] and [`ElementDimension`].
 ///
 /// ```no_run
 /// use archicad::{create, undoable};
@@ -188,27 +188,30 @@ impl WallThicknessDimension {
     }
 }
 
-/// A dimension between hotspots of placed library objects and lamps, which follows them
-/// when they are moved or stretched.
+/// A dimension between points of elements, which follows them when they are moved or
+/// stretched: ends and corners of walls, columns, beams, slabs, roofs and meshes, and
+/// hotspots of library objects and lamps.
 ///
 /// ```no_run
-/// use archicad::{Object, ObjectDimension, create, undoable};
+/// use archicad::{ElementDimension, Slab, Wall, create, undoable};
 ///
 /// fn distance() -> archicad::Result<()> {
-///     undoable!("Two objects", {
-///         let first = create!(Object { at: (0.0, 0.0) })?;
-///         let second = create!(Object { at: (3.0, 0.0) })?;
-///         create!(ObjectDimension {
-///             points: [(first, (0.0, 0.0)), (second, (3.0, 0.0))],
+///     undoable!("Wall to slab", {
+///         let wall = create!(Wall { to: (5.0, 0.0) })?;
+///         let slab = create!(Slab {
+///             outline: [(7.0, 0.0), (9.0, 0.0), (9.0, 2.0)]
+///         })?;
+///         create!(ElementDimension {
+///             points: [(wall, (0.0, 0.0)), (wall, (5.0, 0.0)), (slab, (7.0, 0.0))],
 ///             through: (0.0, -1.0)
 ///         })?;
 ///     })
 /// }
 /// ```
 #[derive(Debug, Clone, Default)]
-pub struct ObjectDimension {
-    /// At least two objects or lamps, each with a position: the element's hotspot nearest
-    /// to it is measured.
+pub struct ElementDimension {
+    /// At least two elements, each with a position: the element's hotspot nearest to it is
+    /// measured. An element can be listed more than once.
     pub points: Vec<(Guid, (f64, f64))>,
     /// A point the dimension line goes through.
     pub through: (f64, f64),
@@ -219,7 +222,7 @@ pub struct ObjectDimension {
     pub story: Option<i16>,
 }
 
-impl ObjectDimension {
+impl ElementDimension {
     /// Places the dimension.
     #[cfg_attr(not(archicad_native), allow(unused_variables))]
     pub fn create(&self) -> Result<Guid> {
@@ -243,7 +246,7 @@ impl ObjectDimension {
         }
         let elements: Vec<Guid> = self.points.iter().map(|p| p.0).collect();
         let near: Vec<f64> = self.points.iter().flat_map(|p| [p.1.0, p.1.1]).collect();
-        native!(native::ffi::arc_create_object_dimension(
+        native!(native::ffi::arc_create_element_dimension(
             &elements,
             &near,
             self.through.0,
@@ -254,6 +257,9 @@ impl ObjectDimension {
         ))
     }
 }
+
+/// The earlier name of [`ElementDimension`].
+pub type ObjectDimension = ElementDimension;
 
 #[cfg(test)]
 mod tests {

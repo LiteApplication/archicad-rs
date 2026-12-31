@@ -18,6 +18,12 @@ pub trait Addon: 'static {
         Ok(())
     }
 
+    /// Called when another add-on calls this one with [`crate::addons::call`]. An error is
+    /// written to the report window and reaches the caller as a failure; no message box opens.
+    fn on_call(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     /// Called before Archicad unloads the add-on.
     fn unload(&mut self) {}
 }
@@ -156,6 +162,30 @@ pub(crate) fn arc_on_menu(index: i16) {
 #[cfg(archicad_native)]
 pub(crate) fn arc_preload() -> bool {
     __archicad_preload()
+}
+
+/// False if the add-on failed or is busy.
+#[cfg_attr(not(archicad_native), allow(dead_code))]
+pub(crate) fn arc_on_call() -> bool {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        ADDON.with(|cell| {
+            let Ok(mut slot) = cell.try_borrow_mut() else {
+                return Err(Error::Other("the add-on is busy".into()));
+            };
+            slot.get_or_insert_with(__archicad_create_addon).on_call()
+        })
+    }));
+    match outcome {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            let _ = crate::report(&format!("call: {error}"));
+            false
+        }
+        Err(_) => {
+            let _ = crate::report("call: panic");
+            false
+        }
+    }
 }
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]

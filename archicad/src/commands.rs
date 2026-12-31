@@ -51,6 +51,7 @@
 //! [`Command::register`] works on every supported version. [`execute`] needs Archicad 29 or
 //! later: older DevKits have no function for it, and it returns an error there.
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
@@ -58,12 +59,14 @@ use crate::{Error, Result};
 
 #[cfg(archicad_native)]
 mod bridge;
+mod json;
 
 type Handler = Box<dyn FnMut(&str) -> Result<String>>;
 
 thread_local! {
     // Archicad calls add-ons on its main thread only. A command's number is its index.
     static HANDLERS: RefCell<Vec<Rc<RefCell<Handler>>>> = const { RefCell::new(Vec::new()) };
+    static NAMES: RefCell<HashSet<(String, String)>> = RefCell::default();
 }
 
 /// Runs a command of Archicad's JSON interface, such as `API.GetProductInfo`, without HTTP.
@@ -84,6 +87,7 @@ thread_local! {
 /// # }
 /// ```
 pub fn execute(command: &str, parameters: &str) -> Result<String> {
+    json::check_object(parameters, "the parameters")?;
     native!(bridge::ffi::arc_commands_execute(command, parameters))
 }
 
@@ -116,6 +120,9 @@ impl Command {
     }
 
     /// Named types that the other two schemas can refer to, as in `{"$ref": "#Point"}`.
+    ///
+    /// Archicad 30 does not check a parameter's type against one of these: write the rules
+    /// that must be enforced into [`input_schema`](Self::input_schema) itself.
     pub fn schema_definitions(mut self, schema: &str) -> Self {
         self.definitions = schema.into();
         self
@@ -149,6 +156,17 @@ impl Command {
                 "a command's namespace and name may not be empty or contain '.'".into(),
             ));
         }
+        // Nor a second command of the same name.
+        let full_name = (self.namespace.clone(), self.name.clone());
+        if NAMES.with_borrow(|names| names.contains(&full_name)) {
+            return Err(Error::Other(format!(
+                "the command {}.{} is already registered",
+                full_name.0, full_name.1
+            )));
+        }
+        json::check_object(&self.definitions, "the schema definitions")?;
+        json::check_object(&self.input, "the input schema")?;
+        json::check_object(&self.response, "the response schema")?;
         let id = HANDLERS.with_borrow(Vec::len);
         let installed: Result<()> = native!(bridge::ffi::arc_commands_register(
             id,
@@ -159,6 +177,7 @@ impl Command {
             &self.response
         ));
         installed?;
+        NAMES.with_borrow_mut(|names| names.insert(full_name));
         HANDLERS.with_borrow_mut(|all| all.push(Rc::new(RefCell::new(Box::new(handler)))));
         Ok(())
     }
@@ -174,8 +193,10 @@ fn arc_command_run(id: usize, parameters: &str) -> Result<String> {
     let mut handler = handler
         .try_borrow_mut()
         .map_err(|_| Error::Other("the command is already running".into()))?;
-    catch_unwind(AssertUnwindSafe(|| (*handler)(parameters)))
-        .unwrap_or_else(|_| Err(Error::Other("panic in a command handler".into())))
+    let reply = catch_unwind(AssertUnwindSafe(|| (*handler)(parameters)))
+        .unwrap_or_else(|_| Err(Error::Other("panic in a command handler".into())))?;
+    json::check_object(&reply, "the handler's response")?;
+    Ok(reply)
 }
 
 #[cfg(test)]

@@ -20,4 +20,7 @@ menu = [
     { id = "room", label = "Create a room..." },
     { id = "object", label = "Place an object" },
     { id = "chairs", label = "Place a row of chairs" },
+    { id = "stair", label = "Create a stair with a railing" },
+    { id = "facade", label = "Create a curtain wall" },
+    { id = "measured", label = "Create a measured wall" },
 ]

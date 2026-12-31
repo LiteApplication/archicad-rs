@@ -21,7 +21,8 @@
 //! # }
 //! ```
 //!
-//! A vertex, edge or normal belongs to the body that made it.
+//! A vertex, edge or normal belongs to the body that made it, and using it with another
+//! one is an error.
 //!
 //! [`Solid`] makes the common shapes without any of this: boxes, cylinders, spheres, and
 //! profiles that are extruded, revolved or swept along a path.
@@ -38,29 +39,44 @@ use crate::{Error, Guid, Result};
 
 /// A corner of a [`Body`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Vertex(u32);
+pub struct Vertex {
+    body: u64,
+    index: u32,
+}
 
 /// An edge of a [`Body`], in one of its two directions; `-edge` is the other one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Edge(i32);
+pub struct Edge {
+    body: u64,
+    index: i32,
+}
 
 impl Neg for Edge {
     type Output = Edge;
 
     fn neg(self) -> Edge {
-        Edge(-self.0)
+        Edge {
+            index: -self.index,
+            ..self
+        }
     }
 }
 
 /// A polygon normal of a [`Body`]; `-normal` points the opposite way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Normal(i32);
+pub struct Normal {
+    body: u64,
+    index: i32,
+}
 
 impl Neg for Normal {
     type Output = Normal;
 
     fn neg(self) -> Normal {
-        Normal(-self.0)
+        Normal {
+            index: -self.index,
+            ..self
+        }
     }
 }
 
@@ -79,6 +95,8 @@ pub enum Edges {
 pub struct Body {
     #[cfg(archicad_native)]
     data: cxx::UniquePtr<bridge::ffi::ArcBody>,
+    /// Tells this body's vertices, edges and normals from those of other bodies.
+    id: u64,
     /// The edges made so far, by the vertices they join.
     edges: HashMap<(Vertex, Vertex), Edge>,
     style: Option<Edges>,
@@ -89,8 +107,11 @@ impl Body {
     pub fn new() -> Result<Body> {
         #[cfg(archicad_native)]
         {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
             Ok(Body {
                 data: bridge::ffi::arc_body_new()?,
+                id: NEXT.fetch_add(1, Ordering::Relaxed),
                 edges: HashMap::new(),
                 style: None,
             })
@@ -109,17 +130,22 @@ impl Body {
     /// Adds a corner, relative to the body's own origin.
     pub fn vertex(&mut self, x: f64, y: f64, z: f64) -> Result<Vertex> {
         let index: Result<u32> = native!(self.data.pin_mut().add_vertex(x, y, z));
-        index.map(Vertex)
+        let body = self.id;
+        index.map(|index| Vertex { body, index })
     }
 
     /// The edge from one vertex to another. Asking again for the same two vertices, in
     /// either order, gives the same edge, so that neighbouring polygons share it.
     pub fn edge(&mut self, from: Vertex, to: Vertex) -> Result<Edge> {
+        own(self.id, [from.body, to.body], "an edge uses a vertex")?;
         if let Some(edge) = known(&self.edges, from, to) {
             return Ok(edge);
         }
-        let index: Result<i32> = native!(self.data.pin_mut().add_edge(from.0, to.0));
-        let edge = Edge(index?);
+        let index: Result<i32> = native!(self.data.pin_mut().add_edge(from.index, to.index));
+        let edge = Edge {
+            body: self.id,
+            index: index?,
+        };
         self.edges.insert((from, to), edge);
         Ok(edge)
     }
@@ -127,7 +153,8 @@ impl Body {
     /// A normal vector, which several polygons may share.
     pub fn normal(&mut self, x: f64, y: f64, z: f64) -> Result<Normal> {
         let index: Result<i32> = native!(self.data.pin_mut().add_normal(x, y, z));
-        index.map(Normal)
+        let body = self.id;
+        index.map(|index| Normal { body, index })
     }
 
     /// Adds a flat polygon. The first contour is its outline, counterclockwise seen
@@ -146,8 +173,11 @@ impl Body {
                 "a polygon and its holes need at least three edges each".into(),
             ));
         }
+        let used = contours.iter().flat_map(|c| c.iter().map(|e| e.body));
+        own(self.id, used, "the polygon uses an edge")?;
+        own(self.id, normal.map(|n| n.body), "the polygon uses a normal")?;
         let edges = flatten(contours);
-        let normal = normal.map_or(0, |n| n.0);
+        let normal = normal.map_or(0, |n| n.index);
         let surface = surface.unwrap_or(0);
         native!(self.data.pin_mut().add_polygon(&edges, normal, surface))
     }
@@ -182,6 +212,16 @@ impl Body {
     }
 }
 
+/// Fails unless all of `used` is the body `id`: Archicad only sees indices, which every
+/// body counts from the start.
+fn own(id: u64, used: impl IntoIterator<Item = u64>, what: &str) -> Result<()> {
+    if used.into_iter().all(|body| body == id) {
+        Ok(())
+    } else {
+        Err(Error::Other(format!("{what} of another body")))
+    }
+}
+
 /// The edge already joining two vertices, pointing from `from` to `to`.
 fn known(edges: &HashMap<(Vertex, Vertex), Edge>, from: Vertex, to: Vertex) -> Option<Edge> {
     edges
@@ -194,7 +234,7 @@ fn known(edges: &HashMap<(Vertex, Vertex), Edge>, from: Vertex, to: Vertex) -> O
 fn flatten(contours: &[&[Edge]]) -> Vec<i32> {
     contours
         .iter()
-        .map(|c| c.iter().map(|e| e.0).collect::<Vec<_>>())
+        .map(|c| c.iter().map(|e| e.index).collect::<Vec<_>>())
         .collect::<Vec<_>>()
         .join(&0)
 }
@@ -203,19 +243,33 @@ fn flatten(contours: &[&[Edge]]) -> Vec<i32> {
 mod tests {
     use super::*;
 
+    fn vertex(index: u32) -> Vertex {
+        Vertex { body: 0, index }
+    }
+
+    fn edge(index: i32) -> Edge {
+        Edge { body: 0, index }
+    }
+
     #[test]
     fn holes_are_separated_by_zero() {
-        let outline = [Edge(1), Edge(2), Edge(3)];
-        let hole = [Edge(4), -Edge(5), Edge(6)];
+        let outline = [edge(1), edge(2), edge(3)];
+        let hole = [edge(4), -edge(5), edge(6)];
         assert_eq!(flatten(&[&outline, &hole]), [1, 2, 3, 0, 4, -5, 6]);
     }
 
     #[test]
     fn neighbouring_faces_share_an_edge_in_opposite_directions() {
-        let (a, b) = (Vertex(1), Vertex(2));
-        let edges = HashMap::from([((a, b), Edge(7))]);
-        assert_eq!(known(&edges, a, b), Some(Edge(7)));
-        assert_eq!(known(&edges, b, a), Some(Edge(-7)));
-        assert_eq!(known(&edges, a, Vertex(3)), None);
+        let (a, b) = (vertex(1), vertex(2));
+        let edges = HashMap::from([((a, b), edge(7))]);
+        assert_eq!(known(&edges, a, b), Some(edge(7)));
+        assert_eq!(known(&edges, b, a), Some(edge(-7)));
+        assert_eq!(known(&edges, a, vertex(3)), None);
+    }
+
+    #[test]
+    fn handles_of_another_body_are_refused() {
+        assert!(own(1, [1, 1], "an edge").is_ok());
+        assert!(own(1, [1, 2], "an edge").is_err());
     }
 }

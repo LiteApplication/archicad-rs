@@ -13,7 +13,7 @@
 //! | In a wall or roof | [`Window`], [`Door`], [`Skylight`] |
 //! | Libraries | [`Object`] |
 //! | 2D | [`Line`], [`Polyline`], [`Arc`], [`Circle`], [`Fill`], [`Text`] |
-//! | Annotation | [`Label`], [`LinearDimension`], [`WallThicknessDimension`], [`ObjectDimension`] |
+//! | Annotation | [`Label`], [`LinearDimension`], [`WallThicknessDimension`], [`ElementDimension`] |
 //!
 //! Outlines of slabs, roofs, zones, meshes and fills can have holes. Their edges, and
 //! those of polylines, profiles and reference lines, can be arcs (see [`CurvedEdge`]).
@@ -46,8 +46,13 @@ pub(crate) mod polygon;
 mod shells;
 mod structure;
 
-pub use annotation::{Label, LinearDimension, ObjectDimension, WallThicknessDimension};
-pub use assembly::{CurtainWall, Railing, Stair};
+pub use annotation::{
+    ElementDimension, Label, LinearDimension, ObjectDimension, WallThicknessDimension,
+};
+pub use assembly::{
+    CurtainPanel, CurtainWall, Railing, RailingPattern, Stair, StairTurn, Winder, WinderMethod,
+    curtain_wall_panel_types,
+};
 pub use drafting::{Arc, Circle, Fill, Line, Polyline, Text};
 pub use opening::{Door, Skylight, Window};
 pub use polygon::CurvedEdge;

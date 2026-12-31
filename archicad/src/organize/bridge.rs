@@ -20,6 +20,8 @@ pub(super) mod ffi {
         kind: i32,
         placeable: bool,
         missing: bool,
+        id: String,
+        parent_id: String,
     }
 
     struct ArcHotlink {

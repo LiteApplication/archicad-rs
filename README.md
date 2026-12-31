@@ -4,6 +4,8 @@ Native Archicad add-ons in Rust, without writing `unsafe`. It builds against Gra
 [API DevKit](https://github.com/GRAPHISOFT/archicad-api-devkit), which is downloaded, not copied into
 this project.
 
+This is an independent project, not affiliated with or endorsed by Graphisoft.
+
 **Documentation:** <https://docs.rs/archicad/latest/archicad/>. docs.rs has no DevKit, so it leaves out the
 generated `archicad::api`. Run `cargo archicad doc` in your add-on to get that too, for your Archicad
 version.
@@ -104,7 +106,7 @@ and register it with `addon!`.
 Walls, columns, beams, slabs, roofs, meshes, zones, extruded, revolved and ruled shells, curtain
 walls, stairs, railings, windows, doors, skylights, library objects, 2D lines, polylines, arcs,
 circles, fills and texts, labels and dimensions, including ones that follow a wall's thickness or
-library objects. Call them inside `undoable`; anything you leave out comes
+snap to the hotspots of elements and library objects (`ElementDimension`). Call them inside `undoable`; anything you leave out comes
 from the tool's settings.
 
 ```rust
@@ -132,18 +134,25 @@ build it from native elements and use `composite::group` and `composite::set_tag
 
 Curtain walls, stairs and railings can be sized from code: grid column and row sizes, stair height,
 width and tread depth, railing height and level. Archicad chooses a stair's steps from the Stair
-tool's rules.
+tool's rules. Stairs take turns (landings or winders, with their method and step counts) at the corners of their baseline and flat
+landings along its edges, railings can show or hide their rails and posts and set their heights and
+post pattern, and curtain walls take panel types set up in the Curtain Wall tool
+(`curtain_wall_panel_types`) or panel library parts.
 
 ## Editing elements
 
 `archicad::element` reads and edits existing elements: move, rotate, mirror, elevate, copy, change
 story, move the ends of walls, beams and lines, change wall, slab, object, window and door settings,
-and edit the outlines and holes of slabs, fills, polylines and zones (`examples/element`).
+and edit the outlines and holes of slabs, fills, polylines, zones and roofs. `mesh_shape` and
+`shell_shape` read and change meshes with their level lines, and shells with their profiles and
+contours; `add_shell_hole`, `remove_shell_hole` and `set_shell_contour` add and replace them
+(`examples/element`).
 
 ## Documentation output
 
 `archicad::documentation` lists and manages views, creates layouts and places drawings on them,
 publishes publisher sets, saves PLN and PLA files, exports PDF, IFC and images, and prints. Your own
+`is_demo_version` tells whether saving and publishing are unavailable. Your own
 Publisher formats are declared with `publish-formats` in Cargo.toml and handled by
 `documentation::on_publish`. DWG and DXF come from publishing a set configured for them
 (`examples/documentation`).
@@ -179,13 +188,22 @@ its buttons in `undoable`.
 which properties and classifications are shown, and tells you when a tool's settings dialog opens.
 Declare what you use under `[package.metadata.archicad]`: `file-types`, `property-visibility`,
 `classification-visibility` and `settings-dialogs`. `settings-page` adds a page of your own fields to
-tool settings dialogs, and `settings_page_values` reads what was entered (`examples/integration`).
+tool settings dialogs, and `settings_page_values` reads what was entered. `info-box-page` adds fields
+to the Info Box and `attribute-page` to the surface and building material settings, read with
+`attribute_page_values`. With `project-data-handlers = true`, your add-on can upgrade, downgrade and
+merge the objects it stores in project files (`examples/integration`).
 
 ## JSON commands
 
 `archicad::commands::Command` offers your own commands to scripts through Archicad's JSON interface
 (`API.ExecuteAddOnCommand`), and `commands::execute` runs Archicad's commands from Rust (Archicad 29
 and later). JSON is passed as text.
+
+## Errors, views of the model and other add-ons
+
+Failed DevKit calls show their name, such as `APIERR_BADPOLY`, and `Error::name` returns it.
+`documentation::show_floor_plan`, `show_3d` and `capture_window` (which also works in the demo
+version) make pictures of the model, and `addons::call` runs another add-on made with this library.
 
 ## Keeping data
 
@@ -245,10 +263,12 @@ are queued and delivered after it returns.
 | `examples/commands` | Offering and calling JSON commands |
 | `examples/preferences` | Keeping settings between sessions |
 | `examples/callbacks` | Add-on objects, listing attributes, shape primitives |
-| `examples/integration` | A file format, hidden properties, a settings page |
+| `examples/integration` | A file format, hidden properties, settings pages, project data conversion |
 | `examples/documentation` | Views, layouts, publishing and export |
 | `examples/organize` | Locking, display order, renovation status, issues, layer combinations, libraries |
 | `examples/hello` | The generated `archicad::api` |
+| `examples/selftest` | Checks of the whole library to run inside Archicad, see [its steps](examples/selftest/README.md) |
+| `examples/selftest-live` | The same model and data checks, reloadable while Archicad runs |
 
 | module | for |
 |--------|-----|
@@ -262,7 +282,7 @@ are queued and delivered after it returns.
 | `archicad::element` | reading, editing, copying and selecting existing elements |
 | `archicad::events` | notifications and custom windows |
 | `archicad::input` | letting the user click points and elements, with previews |
-| `archicad::integration` | file formats, visibility of properties and classifications, settings dialogs |
+| `archicad::integration` | file formats, visibility of properties and classifications, settings pages, data conversion |
 | `archicad::organize` | stories, layers, locking, renovation, libraries, hotlinks, issues, Teamwork |
 | `archicad::preferences` | settings kept between sessions |
 | `archicad::project` | stories and layers |
@@ -302,9 +322,7 @@ and materials have ordinary getters and setters.
 Only the cases whose encoding, length and ownership are known are wrapped.
 
 **Not covered:** raw handles, arrays of unknown length or ownership and C++ classes, and struct
-fields of those kinds; mesh, roof and shell outline editing; associative dimensions other than wall
-thickness and library objects; stair turns and landings, railing posts and rails, and curtain wall
-panel types; Info Box and attribute settings panels; and data conversion handlers. `coverage.txt` in
+fields of those kinds; the number of rails of a railing; and conversion of element user data. `coverage.txt` in
 the build output lists every function the generator skipped (135 on 30.3000) and why, including ones
 that the hand-written modules above wrap. To add one, write it in
 C++ under `archicad/cpp` and declare it in the matching bridge.
@@ -325,13 +343,18 @@ show only their C++ name. Mentions of other functions, types and constants are l
 scripts/release.py check              # new DevKits vs. the ones pinned
 scripts/release.py update             # pin the latest ones
 scripts/release.py verify             # tests, and every example for every version
-scripts/release.py version 0.6.0
+scripts/release.py version 0.7.0
 scripts/release.py publish            # dry run
 scripts/release.py publish --execute  # upload (cannot be undone)
 ```
 
 One release covers every Archicad version. `verify` takes version numbers to check only some
 (`verify 30`).
+
+## Acknowledgements
+
+Some undocumented DevKit behaviour (meshes, roofs, stairs, polygon editing, layouts) was learned from
+[Tapir](https://github.com/ENZYME-APD/tapir-archicad-automation) by Enzyme APD (MIT).
 
 ## License
 

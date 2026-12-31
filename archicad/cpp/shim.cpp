@@ -1,5 +1,6 @@
 // Entry points Archicad calls, plus the few helpers that are not worth generating.
 #include "cpp/shim.h"
+#include "cpp/addons.h"
 #include "cpp/documentation.h"
 #include "cpp/integration.h"
 #include "archicad/src/native.rs.h"
@@ -44,9 +45,25 @@ void set(double &field, double value) {
         field = value;
 }
 
+// Archicad creates elements on stories that do not exist.
+void requireStory(short index) {
+    API_StoryInfo info = {};
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_ProjectSetting_GetStorySettings(&info));
+#else
+    arc::check(ACAPI_Environment(APIEnv_GetStorySettingsID, &info));
+#endif
+    if (info.data != nullptr)
+        BMKillHandle(reinterpret_cast<GSHandle *>(&info.data));
+    if (index < info.firstStory || index > info.lastStory)
+        throw std::runtime_error("there is no story with that index");
+}
+
 ArcGuid create(API_Element &element, API_ElementMemo *memo, double story) {
-    if (!std::isnan(story))
+    if (!std::isnan(story)) {
         element.header.floorInd = static_cast<short>(story);
+        requireStory(element.header.floorInd);
+    }
     arc::check(ACAPI_Element_Create(&element, memo));
     return arc::fromApi(element.header.guid);
 }
@@ -55,15 +72,7 @@ ArcGuid create(API_Element &element, API_ElementMemo *memo, double story) {
 std::int32_t useLibraryPart(API_LibTypeID type, rust::Str name, API_ElementMemo &memo, double &width,
                             double &depth) {
     API_LibPart part = {};
-    part.typeID = type;
-    GS::ucsncpy(part.docu_UName, arc::uni(name).ToUStr().Get(), API_UniLongNameLen - 1);
-#if defined(ServerMainVers_2700)
-    const GSErrCode err = ACAPI_LibraryPart_Search(&part, false, true);
-#else
-    const GSErrCode err = ACAPI_LibPart_Search(&part, false, true);
-#endif
-    delete part.location;
-    if (err != NoError)
+    if (!arc::findLibPart(part, type, name))
         throw std::runtime_error("no library part named \"" + std::string(name.data(), name.size()) + "\"");
 
     Int32 count = 0;
@@ -173,6 +182,115 @@ void curtainWallGrid(API_ElementMemo &memo, rust::Slice<const double> columns, r
     memo.cWSegPatternCells = cells;
 }
 
+UInt32 panelTypeCount(const API_ElementMemo &memo) {
+    if (memo.cWallPanelDefaults == nullptr)
+        return 0;
+    return static_cast<UInt32>(BMpGetSize(reinterpret_cast<GSPtr>(memo.cWallPanelDefaults)) / sizeof(API_CWPanelType));
+}
+
+// What a grid cell calls the panel type using the library part of this name, adding one to the
+// curtain wall if there is none.
+UInt32 libraryPartPanelClass(API_Element &element, API_ElementMemo &memo, rust::Str name) {
+    API_LibPart part = {};
+    if (!arc::findLibPart(part, APILib_ObjectID, name))
+        throw std::runtime_error("no library part named \"" + std::string(name.data(), name.size()) + "\"");
+
+    const UInt32 count = panelTypeCount(memo);
+    for (UInt32 i = 0; i < count; ++i)
+        if (memo.cWallPanelDefaults[i].hasSymbol && memo.cWallPanelDefaults[i].libInd == part.index)
+            return APICWPanelClass_FirstCustomClass + i;
+    if (count == 0)
+        throw std::runtime_error("the Curtain Wall tool has no panel type to copy");
+
+    API_CWPanelType *classes = allocateArray<API_CWPanelType>(count + 1);
+    std::copy(memo.cWallPanelDefaults, memo.cWallPanelDefaults + count, classes);
+    API_CWPanelType &added = classes[count];
+    added = classes[0];
+    added.objectType = APICWPaObjectType_GDL;
+    added.hasSymbol = true;
+    added.libInd = part.index;
+    // "{main}-{revision}": the symbol is known by its main part.
+    added.symbolID = APIGuidFromString(std::string(part.ownUnID).substr(1, 36).c_str());
+    added.deleteFlag = false;
+    added.defaultSubElem = false;
+    std::fill(std::begin(added.className), std::end(added.className), GS::uchar_t(0));
+    GS::ucsncpy(added.className, arc::uni(name).ToUStr().Get(),
+                sizeof(added.className) / sizeof(added.className[0]) - 1);
+    dropArray(memo.cWallPanelDefaults);
+    memo.cWallPanelDefaults = classes;
+    element.curtainWall.nPanelDefaults = count + 1;
+    return APICWPanelClass_FirstCustomClass + count;
+}
+
+// What a grid cell calls the tool's panel type of this name; no name means no panel.
+UInt32 panelClass(const API_ElementMemo &memo, rust::Str name) {
+    if (name.empty())
+        return APICWPanelClass_Deleted;
+    const GS::UniString wanted = arc::uni(name);
+    for (UInt32 i = 0; i < panelTypeCount(memo); ++i)
+        if (GS::UniString(memo.cWallPanelDefaults[i].className) == wanted)
+            return APICWPanelClass_FirstCustomClass + i;
+    throw std::runtime_error("the Curtain Wall tool has no panel type named \"" +
+                             std::string(name.data(), name.size()) + "\"");
+}
+
+// Sets the panels of the grid's cells; the given rows, and the panels of each, repeat.
+void curtainWallPanels(API_Element &element, API_ElementMemo &memo, rust::Slice<const rust::Str> panels,
+                       rust::Slice<const std::uint8_t> parts, rust::Slice<const std::int32_t> ends) {
+    if (ends.empty())
+        return;
+    const UInt32 columns = memo.cWSegPrimaryPattern.nPattern;
+    const UInt32 rows = memo.cWSegSecondaryPattern.nPattern;
+    if (memo.cWSegPatternCells == nullptr || columns == 0 || rows == 0)
+        throw std::runtime_error("the Curtain Wall tool has no grid pattern to change");
+    std::vector<UInt32> classes;
+    for (std::size_t i = 0; i < panels.size(); ++i)
+        classes.push_back(parts[i] != 0 ? libraryPartPanelClass(element, memo, panels[i])
+                                        : panelClass(memo, panels[i]));
+    for (UInt32 row = 0; row < rows; ++row) {
+        const std::size_t given = row % ends.size();
+        const std::size_t begin = given == 0 ? 0 : ends[given - 1];
+        const std::size_t count = ends[given] - begin;
+        for (UInt32 column = 0; column < columns; ++column) {
+            API_CWSegmentPatternCellData &cell = memo.cWSegPatternCells[row * columns + column];
+            cell.leftPanelID = cell.rightPanelID = classes[begin + column % count];
+        }
+    }
+}
+
+// Sets how the stair turns at the points of its baseline and which edges are landings.
+// Both arrays go by point like the coordinates, from index 1; empty leaves them to Archicad.
+void stairTurns(API_StairPolylineData &line, rust::Slice<const std::int32_t> turns,
+                rust::Slice<const std::int32_t> segments) {
+    dropArray(line.edgeData);
+    dropArray(line.vertexData);
+    if (turns.empty())
+        return;
+    const std::size_t count = static_cast<std::size_t>(line.polygon.nCoords) + 1;
+    const std::size_t points = turns.size() / 4; // four numbers each
+    if (points >= count || segments.size() >= count)
+        throw std::runtime_error("more stair turns than baseline points");
+    line.edgeData = allocateArray<API_StairPolylineEdgeData>(count);
+    line.vertexData = allocateArray<API_StairPolylineVertexData>(count);
+    for (std::size_t i = 0; i < segments.size(); ++i)
+        line.edgeData[i + 1].segmentType = static_cast<API_StairSegmentTypeID>(segments[i]);
+    for (std::size_t i = 0; i < points; ++i) {
+        API_StairPolylineVertexData &vertex = line.vertexData[i + 1];
+        vertex.turnType = static_cast<API_StairTurnTypeID>(turns[4 * i]);
+        vertex.winderType = static_cast<API_StairWinderID>(turns[4 * i + 1]);
+        const std::int32_t first = turns[4 * i + 2], second = turns[4 * i + 3];
+        const bool winders = vertex.turnType == APIST_WinderTurn && first > 0;
+        const bool divided = vertex.turnType == APIST_DividedLandingTurn && first > 0;
+        // Winders cannot be laid out with these left at zero.
+        vertex.winderStepNumBackward = winders ? first : 1;
+        vertex.winderStepNumForward = winders ? second : 1;
+        vertex.innerWidthOffsetType = APIIWO_Min;
+        vertex.numOfWindersType = winders ? APIWN_Fix : APIWN_Min;
+        vertex.dividedLandingNumOfWindersType = divided ? APIDWN_Fix : APIDWN_Optimal;
+        vertex.dividedLandingFixedNumOfSteps = divided ? first : 2;
+    }
+}
+
 // Archicad lays a stair's steps out from its rules, not from the sizes in the element, so a
 // size asked for has to be the only one the rules allow. The rules combining riser and going
 // would win over it.
@@ -241,6 +359,8 @@ void setText(API_TextType &text, API_ElementMemo &memo, rust::Str content) {
     text.nonBreaking = true; // no wrapping width to choose
     text.multiStyle = false;
     text.useEolPos = false;
+    // The paragraphs of the default text would cut the new one short.
+    ACAPI_DisposeParagraphsHdl(&memo.paragraphs);
     const GS::UniString string = arc::uni(content);
 #if defined(ServerMainVers_2800)
     delete memo.textContent;
@@ -253,6 +373,34 @@ void setText(API_TextType &text, API_ElementMemo &memo, rust::Str content) {
         throw std::runtime_error("out of memory");
     GS::ucscpy(reinterpret_cast<GS::uchar_t *>(*memo.textContent), string.ToUStr().Get());
 #endif
+}
+
+// A text label is drawn from its paragraphs: one for each line, in the style of the tool.
+void setParagraphs(const API_TextType &text, API_ElementMemo &memo, rust::Str content) {
+    const std::size_t lines = std::count(content.begin(), content.end(), '\n') + 1;
+    memo.paragraphs = allocate<API_ParagraphType>(lines);
+    const char *start = content.begin();
+    Int32 from = 0;
+    for (std::size_t i = 0; i < lines; ++i) {
+        const char *end = std::find(start, content.end(), '\n');
+        const auto length = static_cast<Int32>(arc::uni(rust::Str(start, end - start)).GetLength());
+        API_ParagraphType &paragraph = (*memo.paragraphs)[i];
+        paragraph.from = from;
+        paragraph.range = length;
+        paragraph.just = text.just;
+        paragraph.spacing = text.spacing;
+        paragraph.run = reinterpret_cast<API_RunType *>(BMAllocatePtr(sizeof(API_RunType), ALLOCATE_CLEAR, 0));
+        if (paragraph.run == nullptr)
+            throw std::runtime_error("out of memory");
+        paragraph.run[0].range = length;
+        paragraph.run[0].pen = text.pen;
+        paragraph.run[0].faceBits = text.faceBits;
+        paragraph.run[0].font = text.font;
+        paragraph.run[0].effectBits = static_cast<unsigned short>(text.effectsBits);
+        paragraph.run[0].size = text.size;
+        from += length + 1; // the line break
+        start = end + 1;
+    }
 }
 
 // A window or door comes with its marker, which has a memo of its own.
@@ -309,12 +457,27 @@ void dimensionPoint(API_DimElem &item, const API_DimensionType &dimension) {
 #endif
 }
 
-// Every edge of a shell profile makes a surface.
-void surfaces(API_ShellShapeData &profile, Int32 nCoords) {
+// Archicad wants every shell profile closed. Each edge makes a surface, except the one added
+// here to close an open profile.
+API_Polygon shellProfile(rust::Slice<const double> points, rust::Slice<const double> arcs,
+                         API_ShellShapeData &profile) {
+    const std::size_t size = points.size();
+    const bool open = std::fabs(points[0] - points[size - 2]) > 1e-6 || std::fabs(points[1] - points[size - 1]) > 1e-6;
+    std::vector<double> xy(points.begin(), points.end());
+    if (open) {
+        xy.push_back(points[0]);
+        xy.push_back(points[1]);
+    }
+    const std::int32_t end = static_cast<std::int32_t>(xy.size() / 2);
+    const API_Polygon polygon = path({xy.data(), xy.size()}, {&end, 1}, arcs, profile.coords, profile.pends,
+                                     profile.parcs);
     drop(profile.bodyFlags);
-    profile.bodyFlags = allocate<bool>(nCoords + 1);
-    for (Int32 i = 1; i <= nCoords; ++i)
+    profile.bodyFlags = allocate<bool>(polygon.nCoords + 1);
+    for (Int32 i = 1; i <= polygon.nCoords; ++i)
         (*profile.bodyFlags)[i] = true;
+    if (open)
+        (*profile.bodyFlags)[polygon.nCoords - 1] = false;
+    return polygon;
 }
 
 // Rows of x, y, z; the columns are the local axes and the origin in the parent's coordinates.
@@ -339,6 +502,7 @@ API_AddonType CheckEnvironment(API_EnvirParams *envir) {
 }
 
 GSErrCode RegisterInterface(void) {
+    arc_addons_register();
     GSErrCode err = arc_integration_register();
     if (err == NoError)
         err = arc_publishing_register();
@@ -363,6 +527,8 @@ GSErrCode Initialize(void) {
         err = arc_integration_install();
     if (err == NoError)
         err = arc_publishing_install();
+    if (err == NoError)
+        arc_addons_install();
     if (err == NoError)
         arc_on_load();
     return err;
@@ -399,14 +565,15 @@ ArcGuid arc_create_wall(double x1, double y1, double x2, double y2, double heigh
 
 ArcGuid arc_create_column(double x, double y, double height, double angle, double story) {
     API_Element element = {};
-    toolDefaults(element, API_ColumnID, nullptr);
+    Memo memo; // a column is made of segments, which hold its cross section
+    toolDefaults(element, API_ColumnID, &memo.data);
     element.column.origoPos = {x, y};
     if (!std::isnan(height)) {
         element.column.height = height;
         element.column.relativeTopStory = 0;
     }
     set(element.column.axisRotationAngle, angle);
-    return create(element, nullptr, story);
+    return create(element, &memo.data, story);
 }
 
 ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, double width, double depth,
@@ -625,8 +792,7 @@ ArcGuid arc_create_shell(rust::Slice<const double> points, rust::Slice<const std
     toolDefaults(element, API_ShellID, nullptr);
     API_ExtrudedShellData &shell = element.shell.u.extrudedShell;
     API_ShellShapeData &profile = memo.data.shellShapes[0];
-    shell.shellShape = path(points, ends, arcs, profile.coords, profile.pends, profile.parcs);
-    surfaces(profile, shell.shellShape.nCoords);
+    shell.shellShape = shellProfile(points, arcs, profile);
     shell.begC.x = x1;
     shell.begC.y = y1;
     shell.extrusionVector.x = x2 - x1;
@@ -688,8 +854,10 @@ ArcGuid arc_create_label(double x, double y, double midX, double midY, double en
     element.label.endC = {endX, endY};
     element.label.createAtDefaultPosition = defaultPosition;
     if (element.label.labelClass == APILblClass_Text) {
-        if (!content.empty())
+        if (!content.empty()) {
             setText(element.label.u.text, memo.data, content);
+            setParagraphs(element.label.u.text, memo.data, content);
+        }
         element.label.u.text.nonBreaking = true;
     } else if (!content.empty()) {
         throw std::runtime_error("set the Label tool to a text label to give a label its text");
@@ -730,8 +898,7 @@ ArcGuid arc_create_revolved_shell(rust::Slice<const double> points, rust::Slice<
     toolDefaults(element, API_ShellID, nullptr);
     API_RevolvedShellData &shell = element.shell.u.revolvedShell;
     API_ShellShapeData &profile = memo.data.shellShapes[0];
-    shell.shellShape = path(points, ends, arcs, profile.coords, profile.pends, profile.parcs);
-    surfaces(profile, shell.shellShape.nCoords);
+    shell.shellShape = shellProfile(points, arcs, profile);
     frame(element.shell.basePlane, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {x, y, 0});
     // The axis is the local x, pointing up; the profile starts in the direction of the local y.
     const double c = std::cos(start), s = std::sin(start);
@@ -758,10 +925,8 @@ ArcGuid arc_create_ruled_shell(rust::Slice<const double> points1, rust::Slice<co
     API_RuledShellData &shell = element.shell.u.ruledShell;
     API_ShellShapeData &first = memo.data.shellShapes[0];
     API_ShellShapeData &second = memo.data.shellShapes[1];
-    shell.shellShape1 = path(points1, ends1, arcs1, first.coords, first.pends, first.parcs);
-    shell.shellShape2 = path(points2, ends2, arcs2, second.coords, second.pends, second.parcs);
-    surfaces(first, shell.shellShape1.nCoords);
-    surfaces(second, shell.shellShape2.nCoords);
+    shell.shellShape1 = shellProfile(points1, arcs1, first);
+    shell.shellShape2 = shellProfile(points2, arcs2, second);
     frame(element.shell.basePlane, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {x1, y1, 0});
     // Profile planes stand square to the line from one to the other: across, up.
     const API_Vector3D across = {dy / length, -dx / length, 0};
@@ -775,13 +940,16 @@ ArcGuid arc_create_ruled_shell(rust::Slice<const double> points1, rust::Slice<co
 
 ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
                                 rust::Slice<const double> arcs, double height, double level,
-                                rust::Slice<const double> columns, rust::Slice<const double> rows, double flipped,
-                                double story) {
+                                rust::Slice<const double> columns, rust::Slice<const double> rows,
+                                rust::Slice<const rust::Str> panels, rust::Slice<const std::uint8_t> panelParts,
+                                rust::Slice<const std::int32_t> panelEnds,
+                                double flipped, double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_CurtainWallID, &memo.data);
     // The primary pattern runs along the reference line, the secondary one up.
     curtainWallGrid(memo.data, columns, rows);
+    curtainWallPanels(element, memo.data, panels, panelParts, panelEnds);
     // Creation places the base by planeOffset; storyRelLevel is only what is read back.
     if (!std::isnan(level))
         element.curtainWall.planeOffset = element.curtainWall.storyRelLevel = level;
@@ -795,8 +963,19 @@ ArcGuid arc_create_curtain_wall(rust::Slice<const double> points, rust::Slice<co
     return create(element, &memo.data, story);
 }
 
+rust::Vec<rust::String> arc_curtain_wall_panel_types() {
+    API_Element element = {};
+    Memo memo;
+    toolDefaults(element, API_CurtainWallID, &memo.data);
+    rust::Vec<rust::String> names;
+    for (UInt32 i = 0; i < panelTypeCount(memo.data); ++i)
+        names.push_back(arc::str(GS::UniString(memo.data.cWallPanelDefaults[i].className)));
+    return names;
+}
+
 ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                         rust::Slice<const double> arcs, double height, double width, std::int32_t steps,
+                         rust::Slice<const double> arcs, rust::Slice<const std::int32_t> turns,
+                         rust::Slice<const std::int32_t> segments, double height, double width, std::int32_t steps,
                          double riserHeight, double treadDepth, double level, double story) {
     API_Element element = {};
     Memo memo;
@@ -808,9 +987,8 @@ ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std
     const UInt32 count = risers(element.stair, height, steps, riserHeight);
     API_StairPolylineData &line = memo.data.stairBaseLine;
     line.polygon = path(points, ends, arcs, line.coords, line.pends, line.parcs);
-    // These describe the edges and corners of the tool's baseline; Archicad derives new ones.
-    dropArray(line.edgeData);
-    dropArray(line.vertexData);
+    // The tool's data describe the edges and corners of its own baseline.
+    stairTurns(line, turns, segments);
     const ArcGuid guid = create(element, &memo.data, story);
     if (count > 0) {
         API_Element made = {};
@@ -828,10 +1006,39 @@ ArcGuid arc_create_stair(rust::Slice<const double> points, rust::Slice<const std
 }
 
 ArcGuid arc_create_railing(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                           rust::Slice<const double> arcs, double height, double level, double story) {
+                           rust::Slice<const double> arcs, double height, double level, double toprail,
+                           double handrail, double rails, double posts, double handrailHeight, double railHeight,
+                           double postOffset, double distribution, double patternSize, double innerPosts,
+                           double innerPostGap, double story) {
     API_Element element = {};
     Memo memo;
     toolDefaults(element, API_RailingID, &memo.data);
+    API_RailingSegmentType &segment = element.railing.defSegment;
+    if (!std::isnan(toprail))
+        segment.defToprail.visible = toprail != 0;
+    if (!std::isnan(handrail))
+        segment.defDefaultHandrail.visible = segment.defHandrails.visible = handrail != 0;
+    if (!std::isnan(rails))
+        segment.defDefaultRail.visible = segment.defRails.visible = rails != 0;
+    if (!std::isnan(posts))
+        element.railing.defNode.visible = posts != 0;
+    set(segment.defDefaultHandrail.height, handrailHeight);
+    set(segment.defHandrails.height, handrailHeight);
+    set(segment.defDefaultRail.height, railHeight);
+    set(segment.defRails.height, railHeight);
+    set(element.railing.defNode.postOffset, postOffset);
+    API_RailingDistributionData &repeat = segment.defPattern.distribution;
+    if (!std::isnan(distribution)) {
+        repeat.type = static_cast<API_DistribTypeID>(static_cast<int>(distribution));
+        if (repeat.type == APIDT_Divisions)
+            repeat.patternAmount = static_cast<UInt32>(patternSize);
+        else
+            repeat.length = patternSize;
+    }
+    API_RailingInnerPostType &inner = segment.defPattern.defInnerPost;
+    if (!std::isnan(innerPosts))
+        inner.postNum = static_cast<short>(innerPosts);
+    set(inner.doublePostOffset, innerPostGap);
     set(element.railing.defSegment.height, height);
     set(element.railing.bottomOffset, level);
     Int32 **unused = nullptr;
@@ -903,11 +1110,12 @@ ArcGuid arc_create_wall_dimension(const ArcGuid &wall, double x, double y, doubl
     return create(element, &memo.data, story);
 }
 
-ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::Slice<const double> nearby, double x,
+ArcGuid arc_create_element_dimension(rust::Slice<const ArcGuid> elements, rust::Slice<const double> nearby, double x,
                                     double y, double dx, double dy, double story) {
     struct Point {
         API_Elem_Head header;
         Int32 inIndex;
+        UInt32 supplUnId;
         API_Coord at;
         double along;
     };
@@ -920,8 +1128,10 @@ ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::S
 #else
         const API_ElemTypeID type = point.header.typeID;
 #endif
-        if (type != API_ObjectID && type != API_LampID)
-            throw std::runtime_error("only objects and lamps can be dimensioned this way");
+        if (type != API_WallID && type != API_ColumnID && type != API_BeamID && type != API_SlabID &&
+            type != API_RoofID && type != API_MeshID && type != API_ObjectID && type != API_LampID)
+            throw std::runtime_error(
+                "only walls, columns, beams, slabs, roofs, meshes, objects and lamps can be dimensioned this way");
         GS::Array<API_ElementHotspot> hotspots;
         arc::check(ACAPI_Element_GetHotspots(point.header.guid, &hotspots));
         double best = -1;
@@ -930,6 +1140,7 @@ ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::S
             if (best < 0 || distance < best) {
                 best = distance;
                 point.inIndex = hotspot.first.inIndex;
+                point.supplUnId = hotspot.first.supplUnId;
                 point.at = {hotspot.second.x, hotspot.second.y};
             }
         }
@@ -960,6 +1171,7 @@ ArcGuid arc_create_object_dimension(rust::Slice<const ArcGuid> elements, rust::S
         item.base.base.typeID = point.header.typeID;
 #endif
         item.base.base.inIndex = point.inIndex;
+        item.base.base.node_id = point.supplUnId;
         item.base.base.guid = point.header.guid;
         item.base.loc = point.at;
         item.pos = {x + point.along * dx, y + point.along * dy};

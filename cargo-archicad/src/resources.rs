@@ -58,8 +58,15 @@ fn grc(project: &Project) -> Result<String> {
     }
     out.push_str("}\n");
     out.push_str(&icon_resources(&project.icons)?);
-    if let Some(page) = &project.integration.settings_page {
-        out.push_str(&page_resources(page, &project.icons)?);
+    let integration = &project.integration;
+    for (page, id) in [
+        (&integration.settings_page, SETTINGS_PAGE),
+        (&integration.info_box_page, INFO_BOX_PAGE),
+        (&integration.attribute_page, ATTRIBUTE_PAGE),
+    ] {
+        if let Some(page) = page {
+            out.push_str(&page_resources(page, id, &project.icons)?);
+        }
     }
     Ok(out)
 }
@@ -103,18 +110,30 @@ fn icon_resources(icons: &[Icon]) -> Result<String> {
     Ok(out)
 }
 
-/// The tab page and strings of the settings page, as cpp/integration.cpp of `archicad` expects.
-fn page_resources(page: &SettingsPage, icons: &[Icon]) -> Result<String> {
-    let icon = icons
-        .iter()
-        .position(|icon| icon.name == page.icon)
-        .ok_or(format!(
-            "the `icon` of `settings-page` must be one of `icons`: \"{}\"",
-            page.icon
-        ))?;
+/// The resource ids cpp/integration.cpp of `archicad` expects; each page's title strings have the
+/// next one.
+const SETTINGS_PAGE: u16 = 32530;
+const INFO_BOX_PAGE: u16 = 32532;
+const ATTRIBUTE_PAGE: u16 = 32534;
+
+/// The tab page and strings of one page of fields.
+fn page_resources(page: &SettingsPage, id: u16, icons: &[Icon]) -> Result<String> {
+    // The Info Box page has no icon.
+    let icon = if id == INFO_BOX_PAGE {
+        0
+    } else {
+        FIRST_ICON
+            + icons
+                .iter()
+                .position(|icon| icon.name == page.icon)
+                .ok_or(format!(
+                    "the `icon` of a page must be one of `icons`: \"{}\"",
+                    page.icon
+                ))?
+    };
     let mut strings = vec![
-        page.tools.join(" "),
-        (FIRST_ICON + icon).to_string(),
+        page.targets.join(" "),
+        icon.to_string(),
         page.fields.len().to_string(),
     ];
     for field in &page.fields {
@@ -129,29 +148,49 @@ fn page_resources(page: &SettingsPage, icons: &[Icon]) -> Result<String> {
             },
         ]);
     }
-    let mut out = String::from("\n'STR#' 32530 \"Settings page\" {\n");
+    let mut out = format!("\n'STR#' {id} \"Page fields\" {{\n");
     for string in strings {
         out.push_str(&format!("  {}\n", grc_string(&string)?));
     }
     let title = grc_string(&page.title)?;
     out.push_str(&format!(
-        "}}\n\n'STR#' 32531 \"Settings page title\" {{\n  {title}\n}}\n"
+        "}}\n\n'STR#' {} \"Page title\" {{\n  {title}\n}}\n",
+        id + 1
     ));
-    let height = 16 + 28 * page.fields.len();
+    // The Info Box is low: two rows of small controls, in columns.
+    let info_box = id == INFO_BOX_PAGE;
+    let (width, height) = if info_box {
+        (170 * page.fields.len().div_ceil(2), 38)
+    } else {
+        (444, 16 + 28 * page.fields.len())
+    };
     out.push_str(&format!(
-        "\n'GDLG' 32530 TabPage 0 0 444 {height} {title} {{\n"
+        "\n'GDLG' {id} TabPage 0 0 {width} {height} {title} {{\n"
     ));
     for (index, field) in page.fields.iter().enumerate() {
-        let top = 8 + 28 * index;
+        let (label, control, font) = if info_box {
+            let (left, top) = (170 * (index / 2), 19 * (index % 2));
+            (
+                format!("{left} {top} 60 16"),
+                format!("{} {top} 100 16", left + 62),
+                "ExtraSmall",
+            )
+        } else {
+            let top = 8 + 28 * index;
+            (
+                format!("0 {} 140 16", top + 3),
+                format!("150 {top} 280 22"),
+                "LargePlain",
+            )
+        };
         out.push_str(&format!(
-            "  LeftText 0 {} 140 16 LargePlain vCenter {}\n",
-            top + 3,
+            "  LeftText {label} {font} vCenter {}\n",
             grc_string(&field.label)?
         ));
         out.push_str(&match field.kind.as_str() {
-            "checkbox" => format!("  CheckBox 150 {top} 280 22 LargePlain \"\"\n"),
-            "choice" => format!("  PopupControl 150 {top} 280 22 10 4\n"),
-            _ => format!("  TextEdit 150 {top} 280 22 LargePlain 255\n"),
+            "checkbox" => format!("  CheckBox {control} {font} \"\"\n"),
+            "choice" => format!("  PopupControl {control} 10 4\n"),
+            _ => format!("  TextEdit {control} {font} 255\n"),
         });
     }
     out.push_str("}\n");
@@ -219,8 +258,10 @@ fn restore_icon_names(res: &mut [u8], names: &[String]) {
 /// The layout cpp/integration.cpp of `archicad` reads: visibility flags, settings tools, the number
 /// of file types, then the id, label, extension and dialogs of each.
 fn integration_strings(integration: &Integration) -> Vec<String> {
+    // The flags item: the visibility handlers, and the project data handlers.
     let visibility = u8::from(integration.property_visibility)
-        | u8::from(integration.classification_visibility) << 1;
+        | u8::from(integration.classification_visibility) << 1
+        | u8::from(integration.project_data_handlers) << 2;
     let tools = integration.settings_dialogs.join(" ");
     let mut strings = vec![
         visibility.to_string(),

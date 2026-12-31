@@ -3,6 +3,8 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
+#include <vector>
 
 namespace {
 // Frees the handles Archicad allocates into a memo, also when something fails.
@@ -202,17 +204,9 @@ void change(API_Element &element, const API_Element &mask, API_ElementMemo *memo
 }
 
 // Replaces the parameters in `memo` with those of the named library part.
-std::int32_t libraryPart(API_LibTypeID type, rust::Str name, API_ElementMemo &memo) {
+std::int32_t libraryPart(API_LibTypeID type, rust::Str name, API_ElementMemo &memo, double *size = nullptr) {
     API_LibPart part = {};
-    part.typeID = type;
-    GS::ucsncpy(part.docu_UName, arc::uni(name).ToUStr().Get(), API_UniLongNameLen - 1);
-#if defined(ServerMainVers_2700)
-    const GSErrCode err = ACAPI_LibraryPart_Search(&part, false, true);
-#else
-    const GSErrCode err = ACAPI_LibPart_Search(&part, false, true);
-#endif
-    delete part.location;
-    if (err != NoError)
+    if (!arc::findLibPart(part, type, name))
         throw std::runtime_error("no library part named \"" + std::string(name.data(), name.size()) + "\"");
 
     double width = 0, depth = 0;
@@ -225,28 +219,31 @@ std::int32_t libraryPart(API_LibTypeID type, rust::Str name, API_ElementMemo &me
 #endif
     ACAPI_DisposeAddParHdl(&memo.params);
     memo.params = params;
+    if (size != nullptr) {
+        size[0] = width;
+        size[1] = depth;
+    }
     return part.index;
 }
 
-// The polygon of the types whose shape can be edited.
+bool isPolyRoof(const API_Element &element) {
+    return typeOf(element.header) == API_RoofID && element.roof.roofClass == API_PolyRoofID;
+}
+
+// The polygon of the types whose shape can be edited. A multi-plane roof has its pivot polygon
+// here, whose arrays are the "additional" ones of the memo.
 API_Polygon &polygonOf(API_Element &element) {
     switch (typeOf(element.header)) {
+    case API_RoofID:
+        return element.roof.roofClass == API_PolyRoofID ? element.roof.u.polyRoof.pivotPolygon
+                                                        : element.roof.u.planeRoof.poly;
     case API_SlabID: return element.slab.poly;
     case API_HatchID: return element.hatch.poly;
     case API_PolyLineID: return element.polyLine.poly;
     case API_ZoneID: return element.zone.poly;
     default:
-        throw std::runtime_error("only slabs, fills, zones and polylines have an outline to edit");
-    }
-}
-
-void maskPolygon(const API_Element &element, API_Element &mask) {
-    switch (typeOf(element.header)) {
-    case API_SlabID: ACAPI_ELEMENT_MASK_SET(mask, API_SlabType, poly); break;
-    case API_HatchID: ACAPI_ELEMENT_MASK_SET(mask, API_HatchType, poly); break;
-    case API_PolyLineID: ACAPI_ELEMENT_MASK_SET(mask, API_PolyLineType, poly); break;
-    case API_ZoneID: ACAPI_ELEMENT_MASK_SET(mask, API_ZoneType, poly); break;
-    default: break;
+        throw std::runtime_error("only slabs, fills, zones, polylines and roofs have an outline to edit; "
+                                 "meshes and shells have shapes of their own");
     }
 }
 
@@ -256,6 +253,458 @@ template <typename T> T **allocate(std::size_t count) {
     if (handle == nullptr)
         throw std::runtime_error("out of memory");
     return handle;
+}
+
+template <typename T> T *allocatePtr(std::size_t count) {
+    T *pointer = reinterpret_cast<T *>(BMAllocatePtr(static_cast<GSSize>(count * sizeof(T)), ALLOCATE_CLEAR, 0));
+    if (pointer == nullptr)
+        throw std::runtime_error("out of memory");
+    return pointer;
+}
+
+// Frees what a memo member held and puts something else (or nothing) there.
+template <typename T> void replace(T **&handle, T **with) {
+    if (handle != nullptr)
+        BMKillHandle(reinterpret_cast<GSHandle *>(&handle));
+    handle = with;
+}
+
+OutlineData readPolygon(const API_Polygon &polygon, API_Coord **coords, Int32 **pends, API_PolyArc **parcs) {
+    require(coords != nullptr && polygon.nCoords > 0, "the element has no outline");
+    OutlineData out = {};
+    // Archicad's arrays start at 1.
+    for (Int32 i = 1; i <= polygon.nCoords; ++i) {
+        out.coords.push_back((*coords)[i].x);
+        out.coords.push_back((*coords)[i].y);
+    }
+    if (pends != nullptr)
+        for (Int32 i = 1; i <= polygon.nSubPolys; ++i)
+            out.ends.push_back((*pends)[i]);
+    if (out.ends.empty())
+        out.ends.push_back(polygon.nCoords);
+    if (parcs != nullptr) {
+        for (Int32 i = 0; i < polygon.nArcs; ++i) {
+            const API_PolyArc &curve = (*parcs)[i];
+            out.arcs.push_back(curve.begIndex);
+            out.arcs.push_back(curve.endIndex);
+            out.arcs.push_back(curve.arcAngle);
+        }
+    }
+    return out;
+}
+
+// Fills the counts of `polygon` and the memo handles that go with it.
+template <typename Doubles, typename Ints>
+void writePolygon(const Doubles &coords, const Ints &ends, const Doubles &arcs, API_Polygon &polygon,
+                  API_Coord **&outCoords, Int32 **&outPends, API_PolyArc **&outParcs) {
+    polygon.nCoords = static_cast<Int32>(coords.size() / 2);
+    polygon.nSubPolys = static_cast<Int32>(ends.size());
+    polygon.nArcs = static_cast<Int32>(arcs.size() / 3);
+    replace(outCoords, allocate<API_Coord>(polygon.nCoords + 1));
+    for (Int32 i = 0; i < polygon.nCoords; ++i)
+        (*outCoords)[i + 1] = {coords[2 * i], coords[2 * i + 1]};
+    replace(outPends, allocate<Int32>(polygon.nSubPolys + 1));
+    for (Int32 i = 0; i < polygon.nSubPolys; ++i)
+        (*outPends)[i + 1] = ends[i];
+    replace(outParcs, polygon.nArcs > 0 ? allocate<API_PolyArc>(polygon.nArcs) : nullptr);
+    for (Int32 i = 0; i < polygon.nArcs; ++i) {
+        (*outParcs)[i].begIndex = static_cast<Int32>(arcs[3 * i]);
+        (*outParcs)[i].endIndex = static_cast<Int32>(arcs[3 * i + 1]);
+        (*outParcs)[i].arcAngle = arcs[3 * i + 2];
+    }
+}
+
+// Whether the contours have other numbers of corners than the stored ones.
+template <typename Ints> bool layoutChanged(Int32 nSubPolys, Int32 **pends, const Ints &ends) {
+    if (pends == nullptr || static_cast<std::size_t>(nSubPolys) != ends.size())
+        return true;
+    for (Int32 i = 0; i < nSubPolys; ++i)
+        if ((*pends)[i + 1] != ends[i])
+            return true;
+    return false;
+}
+
+bool samePoint(const API_Coord &a, const API_Coord &b) {
+    return std::fabs(a.x - b.x) < 1e-6 && std::fabs(a.y - b.y) < 1e-6;
+}
+
+// Archicad's polygon primitives, which keep the vertex, edge and contour ids in step.
+GSErrCode insertNode(API_ElementMemo &memo, Int32 index, API_Coord at) {
+#if defined(ServerMainVers_2700)
+    return ACAPI_Polygon_InsertPolyNode(&memo, &index, &at);
+#else
+    return ACAPI_Goodies(APIAny_InsertPolyNodeID, &memo, &index, &at);
+#endif
+}
+
+GSErrCode deleteNode(API_ElementMemo &memo, Int32 index) {
+#if defined(ServerMainVers_2700)
+    return ACAPI_Polygon_DeletePolyNode(&memo, &index);
+#else
+    return ACAPI_Goodies(APIAny_DeletePolyNodeID, &memo, &index);
+#endif
+}
+
+GSErrCode insertContourInto(API_ElementMemo &memo, API_ElementMemo &added) {
+#if defined(ServerMainVers_2700)
+    return ACAPI_Polygon_InsertSubPoly(&memo, &added);
+#else
+    return ACAPI_Goodies(APIAny_InsertSubPolyID, &memo, &added);
+#endif
+}
+
+GSErrCode deleteContour(API_ElementMemo &memo, Int32 index) {
+#if defined(ServerMainVers_2700)
+    return ACAPI_Polygon_DeleteSubPoly(&memo, &index);
+#else
+    return ACAPI_Goodies(APIAny_DeleteSubPolyID, &memo, &index);
+#endif
+}
+
+// Gives the polygon that GetMemo put in `memo` the contours ending at `ends`. Archicad refuses
+// a changed polygon that is built anew, so corners and holes are added and removed one by one.
+// Only their numbers matter here: the caller writes the coordinates and arcs afterwards.
+template <typename Doubles, typename Ints>
+void reshape(API_ElementMemo &memo, const Doubles &coords, const Ints &ends, const Doubles &arcs) {
+    require(memo.coords != nullptr, "the element has no outline");
+    const Int32 count = static_cast<Int32>(
+        BMGetHandleSize(reinterpret_cast<GSHandle>(memo.coords)) / sizeof(API_Coord)) - 1;
+    if (memo.pends == nullptr) {
+        memo.pends = allocate<Int32>(2);
+        (*memo.pends)[1] = count;
+    }
+    if (!layoutChanged(static_cast<Int32>(BMGetHandleSize(reinterpret_cast<GSHandle>(memo.pends)) / sizeof(Int32)) - 1,
+                       memo.pends, ends))
+        return;
+    // The primitives want these, also when empty. New corners get the id 0.
+    if (memo.vertexIDs == nullptr)
+        memo.vertexIDs = allocate<UInt32>(count + 1);
+    if (memo.parcs == nullptr)
+        memo.parcs = allocate<API_PolyArc>(0);
+
+    for (Int32 i = static_cast<Int32>(BMGetHandleSize(reinterpret_cast<GSHandle>(memo.pends)) / sizeof(Int32)) - 1;
+         i >= 2; --i)
+        arc::check(deleteContour(memo, i));
+
+    const Int32 wanted = ends[0];
+    if ((*memo.pends)[1] != wanted) {
+        // Spread on a circle, no corner taken away or added can make the outline cross itself.
+        replace(memo.parcs, allocate<API_PolyArc>(0));
+        const Int32 n = (*memo.pends)[1];
+        const bool closed = samePoint((*memo.coords)[1], (*memo.coords)[n]);
+        const Int32 corners = closed ? n - 1 : n;
+        const API_Coord center = (*memo.coords)[1];
+        for (Int32 i = 0; i < corners; ++i) {
+            const double angle = 6.283185307179586 * i / corners;
+            (*memo.coords)[i + 1] = {center.x + 10 * std::cos(angle), center.y + 10 * std::sin(angle)};
+        }
+        if (closed)
+            (*memo.coords)[n] = (*memo.coords)[1];
+
+        while ((*memo.pends)[1] != wanted) {
+            const Int32 last = (*memo.pends)[1];
+            if (last > wanted) {
+                arc::check(deleteNode(memo, closed ? last - 1 : last));
+            } else {
+                // In the middle of the longest edge.
+                Int32 edge = 1;
+                double longest = 0;
+                for (Int32 i = 1; i < last; ++i) {
+                    const API_Coord &a = (*memo.coords)[i], &b = (*memo.coords)[i + 1];
+                    const double length = std::hypot(b.x - a.x, b.y - a.y);
+                    if (length > longest) {
+                        longest = length;
+                        edge = i;
+                    }
+                }
+                const API_Coord a = (*memo.coords)[edge], b = (*memo.coords)[edge + 1];
+                arc::check(insertNode(memo, edge + 1, {(a.x + b.x) / 2, (a.y + b.y) / 2}));
+            }
+            require((*memo.pends)[1] != last, "Archicad cannot give the outline this number of corners");
+        }
+    }
+
+    // The holes have to lie inside the outline when they are inserted.
+    for (Int32 i = 0; i < wanted; ++i)
+        (*memo.coords)[i + 1] = {coords[2 * i], coords[2 * i + 1]};
+    std::vector<API_PolyArc> outer;
+    for (std::size_t k = 0; k + 2 < arcs.size(); k += 3) {
+        if (static_cast<Int32>(arcs[k]) >= wanted)
+            continue;
+        API_PolyArc curve = {};
+        curve.begIndex = static_cast<Int32>(arcs[k]);
+        curve.endIndex = static_cast<Int32>(arcs[k + 1]);
+        curve.arcAngle = arcs[k + 2];
+        outer.push_back(curve);
+    }
+    replace(memo.parcs, allocate<API_PolyArc>(outer.size()));
+    for (std::size_t k = 0; k < outer.size(); ++k)
+        (*memo.parcs)[k] = outer[k];
+
+    for (std::size_t i = 1; i < ends.size(); ++i) {
+        const Int32 start = ends[i - 1], length = ends[i] - start;
+        Memo added;
+        added.data.coords = allocate<API_Coord>(length + 1);
+        added.data.pends = allocate<Int32>(2);
+        (*added.data.pends)[1] = length;
+        for (Int32 j = 1; j <= length; ++j)
+            (*added.data.coords)[j] = {coords[2 * (start + j - 1)], coords[2 * (start + j - 1) + 1]};
+        std::vector<API_PolyArc> curves;
+        for (std::size_t k = 0; k + 2 < arcs.size(); k += 3) {
+            const Int32 from = static_cast<Int32>(arcs[k]);
+            if (from <= start || from >= ends[i])
+                continue;
+            API_PolyArc curve = {};
+            curve.begIndex = from - start;
+            curve.endIndex = static_cast<Int32>(arcs[k + 1]) - start;
+            curve.arcAngle = arcs[k + 2];
+            curves.push_back(curve);
+        }
+        added.data.parcs = allocate<API_PolyArc>(curves.size());
+        for (std::size_t k = 0; k < curves.size(); ++k)
+            (*added.data.parcs)[k] = curves[k];
+        arc::check(insertContourInto(memo, added.data));
+    }
+}
+
+// Edge settings are not touched by the primitives: with other corners, every edge gets those of
+// the first one.
+template <typename T> void refill(T **&handle, Int32 nCoords) {
+    if (handle == nullptr)
+        return;
+    T **fresh = allocate<T>(nCoords + 1);
+    for (Int32 i = 1; i <= nCoords; ++i)
+        (*fresh)[i] = (*handle)[1];
+    replace(handle, fresh);
+}
+
+template <typename T> void refillPtr(T *&array, Int32 nCoords) {
+    if (array == nullptr)
+        return;
+    T *fresh = allocatePtr<T>(nCoords + 1);
+    for (Int32 i = 1; i <= nCoords; ++i)
+        fresh[i] = array[1];
+    BMKillPtr(reinterpret_cast<GSPtr *>(&array));
+    array = fresh;
+}
+
+// Lends the pivot polygon of a memo to the polygon primitives, which work on the main one.
+struct PivotPolygon {
+    API_ElementMemo &memo;
+    API_ElementMemo view = {};
+    explicit PivotPolygon(API_ElementMemo &memo) : memo(memo) { swap(); }
+    ~PivotPolygon() { swap(); }
+    void swap() {
+        std::swap(view.coords, memo.additionalPolyCoords);
+        std::swap(view.pends, memo.additionalPolyPends);
+        std::swap(view.parcs, memo.additionalPolyParcs);
+        std::swap(view.vertexIDs, memo.additionalPolyVertexIDs);
+        std::swap(view.edgeIDs, memo.additionalPolyEdgeIDs);
+        std::swap(view.contourIDs, memo.additionalPolyContourIDs);
+    }
+};
+
+// A multi-plane roof keeps one record of plane settings per corner of its pivot polygon. When
+// corners come or go, an edge that is still there keeps its record and a new one gets a copy of
+// the first edge's.
+void remapPivotEdges(API_ElementMemo &memo, const std::vector<API_Coord> &oldCoords, const API_Polygon &polygon) {
+    if (memo.pivotPolyEdges == nullptr)
+        return;
+    const std::size_t oldCount = BMGetPtrSize(reinterpret_cast<GSPtr>(memo.pivotPolyEdges)) / sizeof(API_PivotPolyEdgeData);
+    require(oldCount >= 2 && oldCount <= oldCoords.size(), "unexpected edge data of the roof");
+
+    Memo stale; // frees the old records
+    API_PivotPolyEdgeData *fresh = allocatePtr<API_PivotPolyEdgeData>(polygon.nCoords + 1);
+    stale.data.pivotPolyEdges = memo.pivotPolyEdges;
+    memo.pivotPolyEdges = fresh;
+
+    Int32 contour = 1;
+    for (Int32 i = 1; i <= polygon.nCoords; ++i) {
+        if (i == (*memo.additionalPolyPends)[contour]) {
+            ++contour; // the repeated corner that closes a contour starts no edge
+            continue;
+        }
+        std::size_t source = 1;
+        bool found = false;
+        for (std::size_t j = 1; j + 1 < oldCount && !found; ++j) {
+            found = samePoint(oldCoords[j], (*memo.additionalPolyCoords)[i]) &&
+                    samePoint(oldCoords[j + 1], (*memo.additionalPolyCoords)[i + 1]);
+            if (found)
+                source = j;
+        }
+        const API_PivotPolyEdgeData &old = stale.data.pivotPolyEdges[source];
+        API_PivotPolyEdgeData &edge = fresh[i];
+        edge = old;
+        if (!found)
+            edge.pivotEdgeUnId = 0;
+        edge.levelEdgeData = nullptr;
+        edge.nLevelEdgeData = 0;
+        if (old.levelEdgeData == nullptr || old.nLevelEdgeData <= 0)
+            continue;
+        edge.levelEdgeData = allocatePtr<API_RoofSegmentData>(old.nLevelEdgeData);
+        edge.nLevelEdgeData = old.nLevelEdgeData;
+        for (Int32 level = 0; level < old.nLevelEdgeData; ++level) {
+            edge.levelEdgeData[level] = old.levelEdgeData[level];
+            edge.levelEdgeData[level].lcoo = {}; // the texture coordinates stay with the old record
+        }
+    }
+}
+
+void setPivotPolygon(API_Element &element, rust::Slice<const double> coords, rust::Slice<const std::int32_t> ends,
+                     rust::Slice<const double> arcs) {
+    API_Polygon &polygon = element.roof.u.polyRoof.pivotPolygon;
+    // The roof's own memo is edited, so that the settings of its planes survive.
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_AdditionalPolygon));
+    require(memo.data.additionalPolyCoords != nullptr, "the roof has no pivot polygon");
+    const bool changed = layoutChanged(polygon.nSubPolys, memo.data.additionalPolyPends, ends);
+    std::vector<API_Coord> oldCoords;
+    for (Int32 i = 0; i <= polygon.nCoords; ++i)
+        oldCoords.push_back((*memo.data.additionalPolyCoords)[i]);
+
+    {
+        PivotPolygon pivot(memo.data);
+        reshape(pivot.view, coords, ends, arcs);
+    }
+    writePolygon(coords, ends, arcs, polygon, memo.data.additionalPolyCoords, memo.data.additionalPolyPends,
+                 memo.data.additionalPolyParcs);
+    if (changed)
+        remapPivotEdges(memo.data, oldCoords, polygon);
+    arc::check(ACAPI_Element_ChangeMemo(element.header.guid, APIMemoMask_AdditionalPolygon, &memo.data));
+}
+
+// The profile polylines of a shell: two for a ruled one, else one.
+std::vector<API_Polygon *> profilesOf(API_ShellType &shell) {
+    switch (shell.shellClass) {
+    case API_ExtrudedShellID: return {&shell.u.extrudedShell.shellShape};
+    case API_RevolvedShellID: return {&shell.u.revolvedShell.shellShape};
+    case API_RuledShellID: return {&shell.u.ruledShell.shellShape1, &shell.u.ruledShell.shellShape2};
+    default: throw std::runtime_error("unknown kind of shell");
+    }
+}
+
+// The clipping contour (if any) and the holes of a shell, as many records as this.
+std::size_t contoursOf(const API_ShellType &shell, const API_ElementMemo &memo) {
+    const std::size_t count = shell.numHoles + (shell.hasContour ? 1 : 0);
+    if (count != 0)
+        require(memo.shellContours != nullptr &&
+                    BMGetPtrSize(reinterpret_cast<GSPtr>(memo.shellContours)) / sizeof(API_ShellContourData) >= count,
+                "the contours of the shell cannot be read");
+    return count;
+}
+
+// Archicad stores every shell profile closed. The last edge of one that was given open only
+// closes it and makes no surface.
+bool closedByArchicad(const API_Polygon &polygon, const API_ShellShapeData &profile) {
+    const Int32 n = polygon.nCoords;
+    return n >= 3 && profile.coords != nullptr && profile.bodyFlags != nullptr && !(*profile.bodyFlags)[n - 1] &&
+           samePoint((*profile.coords)[1], (*profile.coords)[n]);
+}
+
+// Ids of corners, edges or contours that are all new.
+void resetIds(UInt32 **&ids, Int32 count) {
+    if (ids != nullptr)
+        replace(ids, static_cast<UInt32 **>(nullptr));
+}
+
+void setProfile(const OutlineData &data, API_Polygon &polygon, API_ShellShapeData &profile) {
+    std::vector<double> coords(data.coords.begin(), data.coords.end());
+    const std::vector<double> arcs(data.arcs.begin(), data.arcs.end());
+    const std::size_t size = coords.size();
+    require(size >= 4, "a shell profile needs at least two points");
+    const bool open = !samePoint({coords[0], coords[1]}, {coords[size - 2], coords[size - 1]});
+    if (open)
+        coords.insert(coords.end(), {data.coords[0], data.coords[1]});
+    const std::vector<std::int32_t> ends = {static_cast<std::int32_t>(coords.size() / 2)};
+
+    const bool wasOpen = closedByArchicad(polygon, profile);
+    const Int32 before = polygon.nCoords;
+    writePolygon(coords, ends, arcs, polygon, profile.coords, profile.pends, profile.parcs);
+    const Int32 n = polygon.nCoords;
+    // With other corners, every edge makes a surface again.
+    if (n != before || open != wasOpen || profile.bodyFlags == nullptr) {
+        replace(profile.bodyFlags, allocate<bool>(n + 1));
+        for (Int32 i = 1; i <= n; ++i)
+            (*profile.bodyFlags)[i] = true;
+    }
+    if (open) {
+        (*profile.bodyFlags)[n - 1] = false;
+        (*profile.bodyFlags)[n] = (*profile.bodyFlags)[1];
+    }
+    if (n != before) {
+        resetIds(profile.vertexIDs, n);
+        resetIds(profile.edgeIDs, n);
+    }
+}
+
+void setContour(const OutlineData &data, API_ShellContourData &contour) {
+    const bool changed = layoutChanged(contour.poly.nSubPolys, contour.pends, data.ends);
+    writePolygon(data.coords, data.ends, data.arcs, contour.poly, contour.coords, contour.pends, contour.parcs);
+    if (!changed)
+        return;
+    // With other corners, every edge gets the settings of the first one.
+    if (contour.edgeData != nullptr) {
+        API_ContourEdgeData *edges = allocatePtr<API_ContourEdgeData>(contour.poly.nCoords + 1);
+        for (Int32 i = 1; i <= contour.poly.nCoords; ++i)
+            edges[i] = contour.edgeData[1];
+        BMKillPtr(reinterpret_cast<GSPtr *>(&contour.edgeData));
+        contour.edgeData = edges;
+    }
+    resetIds(contour.vertexIDs, contour.poly.nCoords);
+    resetIds(contour.edgeIDs, contour.poly.nCoords);
+    resetIds(contour.contourIDs, contour.poly.nSubPolys);
+}
+
+// Makes room for a zeroed record at `at` among the `count` contours of a shell.
+API_ShellContourData &insertContour(API_ElementMemo &memo, std::size_t count, std::size_t at) {
+    API_ShellContourData *records = allocatePtr<API_ShellContourData>(count + 1);
+    for (std::size_t i = 0; i < count; ++i)
+        records[i < at ? i : i + 1] = memo.shellContours[i];
+    if (memo.shellContours != nullptr)
+        BMKillPtr(reinterpret_cast<GSPtr *>(&memo.shellContours));
+    memo.shellContours = records;
+    return records[at];
+}
+
+// Frees the record at `at` and closes the gap. The array has to shrink, as disposing the memo
+// frees as many records as it has room for.
+void eraseContour(API_ElementMemo &memo, std::size_t count, std::size_t at) {
+    API_ShellContourData *records = count > 1 ? allocatePtr<API_ShellContourData>(count - 1) : nullptr;
+    for (std::size_t i = 0; i < count; ++i)
+        if (i != at)
+            records[i < at ? i : i - 1] = memo.shellContours[i];
+
+    API_ShellContourData &gone = memo.shellContours[at];
+    replace(gone.coords, static_cast<API_Coord **>(nullptr));
+    replace(gone.pends, static_cast<Int32 **>(nullptr));
+    replace(gone.parcs, static_cast<API_PolyArc **>(nullptr));
+    replace(gone.vertexIDs, static_cast<UInt32 **>(nullptr));
+    replace(gone.edgeIDs, static_cast<UInt32 **>(nullptr));
+    replace(gone.contourIDs, static_cast<UInt32 **>(nullptr));
+    if (gone.edgeData != nullptr)
+        BMKillPtr(reinterpret_cast<GSPtr *>(&gone.edgeData));
+    BMKillPtr(reinterpret_cast<GSPtr *>(&memo.shellContours));
+    memo.shellContours = records;
+}
+
+// A level plane `rise` above the origin of the shell, with the x and y of the project. The
+// planes of contours are relative to the base plane of the shell, so this is the inverse of
+// that (a rotation and a shift), after the lift.
+API_Tranmat levelPlane(const API_Tranmat &base, double rise) {
+    const double shift[3] = {-base.tmx[3], -base.tmx[7], rise};
+    API_Tranmat plane = {};
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 3; ++column) {
+            plane.tmx[4 * row + column] = base.tmx[4 * column + row];
+            plane.tmx[4 * row + 3] += base.tmx[4 * column + row] * shift[column];
+        }
+    return plane;
+}
+
+// Fills a zeroed record.
+void newContour(const OutlineData &data, API_ShellContourData &contour) {
+    writePolygon(data.coords, data.ends, data.arcs, contour.poly, contour.coords, contour.pends, contour.parcs);
+    contour.edgeData = allocatePtr<API_ContourEdgeData>(contour.poly.nCoords + 1);
 }
 } // namespace
 
@@ -554,9 +1003,15 @@ void arc_element_change_object(const ArcGuid &guid, rust::Slice<const double> va
         return;
     }
     Memo memo;
+    double size[2] = {};
     element.object.libInd =
-        libraryPart(type == API_LampID ? APILib_LampID : APILib_ObjectID, name, memo.data);
+        libraryPart(type == API_LampID ? APILib_LampID : APILib_ObjectID, name, memo.data, size);
     ACAPI_ELEMENT_MASK_SET(mask, API_ObjectType, libInd);
+    // Archicad refuses the new part with the size of the old one.
+    element.object.xRatio = size[0];
+    element.object.yRatio = size[1];
+    ACAPI_ELEMENT_MASK_SET(mask, API_ObjectType, xRatio);
+    ACAPI_ELEMENT_MASK_SET(mask, API_ObjectType, yRatio);
     change(element, mask, &memo.data, APIMemoMask_AddPars);
 }
 
@@ -604,30 +1059,14 @@ void arc_element_change_opening(const ArcGuid &guid, rust::Slice<const double> v
 OutlineData arc_element_outline(const ArcGuid &guid) {
     API_Element element = get(guid);
     const API_Polygon polygon = polygonOf(element);
+    const bool pivot = isPolyRoof(element);
     Memo memo;
-    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon));
-    require(memo.data.coords != nullptr && polygon.nCoords > 0, "the element has no outline");
-
-    OutlineData out = {};
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data,
+                                     pivot ? APIMemoMask_AdditionalPolygon : APIMemoMask_Polygon));
+    OutlineData out = pivot ? readPolygon(polygon, memo.data.additionalPolyCoords, memo.data.additionalPolyPends,
+                                          memo.data.additionalPolyParcs)
+                            : readPolygon(polygon, memo.data.coords, memo.data.pends, memo.data.parcs);
     out.open = typeOf(element.header) == API_PolyLineID;
-    // Archicad's arrays start at 1.
-    for (Int32 i = 1; i <= polygon.nCoords; ++i) {
-        out.coords.push_back((*memo.data.coords)[i].x);
-        out.coords.push_back((*memo.data.coords)[i].y);
-    }
-    if (memo.data.pends != nullptr)
-        for (Int32 i = 1; i <= polygon.nSubPolys; ++i)
-            out.ends.push_back((*memo.data.pends)[i]);
-    if (out.ends.empty())
-        out.ends.push_back(polygon.nCoords);
-    if (memo.data.parcs != nullptr) {
-        for (Int32 i = 0; i < polygon.nArcs; ++i) {
-            const API_PolyArc &curve = (*memo.data.parcs)[i];
-            out.arcs.push_back(curve.begIndex);
-            out.arcs.push_back(curve.endIndex);
-            out.arcs.push_back(curve.arcAngle);
-        }
-    }
     return out;
 }
 
@@ -637,28 +1076,233 @@ void arc_element_set_outline(const ArcGuid &guid, rust::Slice<const double> coor
     API_Polygon &polygon = polygonOf(element);
     require(typeOf(element.header) != API_ZoneID || element.zone.manual,
             "the outline of an automatic zone follows the walls around it");
-
-    polygon.nCoords = static_cast<Int32>(coords.size() / 2);
-    polygon.nSubPolys = static_cast<Int32>(ends.size());
-    polygon.nArcs = static_cast<Int32>(arcs.size() / 3);
-    // Only the outline is passed: vertex ids and per-edge data are Archicad's to rebuild.
+    if (isPolyRoof(element)) {
+        setPivotPolygon(element, coords, ends, arcs);
+        return;
+    }
+    if (typeOf(element.header) == API_PolyLineID || typeOf(element.header) == API_ZoneID) {
+        // The primitives below do not serve open lines, and Archicad refuses their zones:
+        // both are replaced whole, as when they were created.
+        Memo line;
+        writePolygon(coords, ends, arcs, polygon, line.data.coords, line.data.pends, line.data.parcs);
+        API_Element mask;
+        ACAPI_ELEMENT_MASK_CLEAR(mask);
+        if (typeOf(element.header) == API_ZoneID) {
+            ACAPI_ELEMENT_MASK_SET(mask, API_ZoneType, poly);
+            change(element, mask, &line.data, APIMemoMask_Polygon);
+        } else {
+            // Without an id for each corner, Archicad cannot interpret the new line.
+            const Int32 n = polygon.nCoords;
+            line.data.vertexIDs = allocate<UInt32>(n + 1);
+            for (Int32 i = 1; i <= n; ++i)
+                (*line.data.vertexIDs)[i] = i;
+            (*line.data.vertexIDs)[0] = n;
+            arc::check(ACAPI_Element_ChangeMemo(element.header.guid, APIMemoMask_Polygon, &line.data));
+        }
+        return;
+    }
+    // The arrays that go with a polygon, as the DevKit's polygon editing example sends them.
+    UInt64 parts = APIMemoMask_Polygon;
+    if (typeOf(element.header) == API_SlabID || typeOf(element.header) == API_RoofID)
+        parts |= APIMemoMask_EdgeTrims | APIMemoMask_SideMaterials;
+    if (typeOf(element.header) == API_RoofID)
+        parts |= APIMemoMask_RoofEdgeTypes;
     Memo memo;
-    memo.data.coords = allocate<API_Coord>(polygon.nCoords + 1);
-    for (Int32 i = 0; i < polygon.nCoords; ++i)
-        (*memo.data.coords)[i + 1] = {coords[2 * i], coords[2 * i + 1]};
-    memo.data.pends = allocate<Int32>(polygon.nSubPolys + 1);
-    for (Int32 i = 0; i < polygon.nSubPolys; ++i)
-        (*memo.data.pends)[i + 1] = ends[i];
-    if (polygon.nArcs > 0) {
-        memo.data.parcs = allocate<API_PolyArc>(polygon.nArcs);
-        for (Int32 i = 0; i < polygon.nArcs; ++i) {
-            (*memo.data.parcs)[i].begIndex = static_cast<Int32>(arcs[3 * i]);
-            (*memo.data.parcs)[i].endIndex = static_cast<Int32>(arcs[3 * i + 1]);
-            (*memo.data.parcs)[i].arcAngle = arcs[3 * i + 2];
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, parts));
+    const bool changed = layoutChanged(polygon.nSubPolys, memo.data.pends, ends);
+    reshape(memo.data, coords, ends, arcs);
+    writePolygon(coords, ends, arcs, polygon, memo.data.coords, memo.data.pends, memo.data.parcs);
+    if (changed) {
+        refill(memo.data.edgeTrims, polygon.nCoords);
+        refillPtr(memo.data.sideMaterials, polygon.nCoords);
+        refillPtr(memo.data.roofEdgeTypes, polygon.nCoords);
+    }
+    arc::check(ACAPI_Element_ChangeMemo(element.header.guid, parts, &memo.data));
+}
+
+MeshData arc_element_mesh(const ArcGuid &guid) {
+    const API_Element element = getAs(guid, API_MeshID, "the element is not a mesh");
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data,
+                                     APIMemoMask_Polygon | APIMemoMask_MeshPolyZ | APIMemoMask_MeshLevel));
+    MeshData out = {};
+    out.outline = readPolygon(element.mesh.poly, memo.data.coords, memo.data.pends, memo.data.parcs);
+    require(memo.data.meshPolyZ != nullptr, "the mesh has no heights");
+    for (Int32 i = 1; i <= element.mesh.poly.nCoords; ++i)
+        out.heights.push_back((*memo.data.meshPolyZ)[i]);
+
+    // Unlike the polygon, the level lines are counted from 0: each end is one past the last
+    // point of its line.
+    if (element.mesh.levelLines.nSubLines > 0 && memo.data.meshLevelCoords != nullptr &&
+        memo.data.meshLevelEnds != nullptr) {
+        const Int32 points = static_cast<Int32>(
+            BMGetHandleSize(reinterpret_cast<GSHandle>(memo.data.meshLevelCoords)) / sizeof(API_MeshLevelCoord));
+        const Int32 lines = static_cast<Int32>(
+            BMGetHandleSize(reinterpret_cast<GSHandle>(memo.data.meshLevelEnds)) / sizeof(Int32));
+        Int32 next = 0;
+        for (Int32 i = 0; i < lines && i < element.mesh.levelLines.nSubLines; ++i) {
+            const Int32 end = (*memo.data.meshLevelEnds)[i];
+            require(end >= next && end <= points, "unexpected level lines of the mesh");
+            for (; next < end; ++next) {
+                const API_Coord3D &point = (*memo.data.meshLevelCoords)[next].c;
+                out.lines.push_back(point.x);
+                out.lines.push_back(point.y);
+                out.lines.push_back(point.z);
+            }
+            out.line_ends.push_back(end);
         }
     }
+    return out;
+}
+
+void arc_element_set_mesh(const ArcGuid &guid, const OutlineData &outline, rust::Slice<const double> heights,
+                          rust::Slice<const double> lines, rust::Slice<const std::int32_t> line_ends) {
+    API_Element element = getAs(guid, API_MeshID, "the element is not a mesh");
+    require(heights.size() == outline.coords.size() / 2, "a mesh needs a height for every corner");
+    // Archicad ignores an empty list of level lines instead of removing them.
+    require(!line_ends.empty() || element.mesh.levelLines.nSubLines == 0,
+            "the level lines of a mesh cannot all be removed");
+
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon | APIMemoMask_MeshPolyZ));
+    reshape(memo.data, outline.coords, outline.ends, outline.arcs);
+    writePolygon(outline.coords, outline.ends, outline.arcs, element.mesh.poly, memo.data.coords, memo.data.pends,
+                 memo.data.parcs);
+    replace(memo.data.meshPolyZ, allocate<double>(heights.size() + 1));
+    for (std::size_t i = 0; i < heights.size(); ++i)
+        (*memo.data.meshPolyZ)[i + 1] = heights[i];
+    arc::check(ACAPI_Element_ChangeMemo(element.header.guid, APIMemoMask_Polygon | APIMemoMask_MeshPolyZ,
+                                        &memo.data));
+    if (line_ends.empty())
+        return;
+
+    element = get(guid);
+    Memo levels;
+    const std::size_t points = lines.size() / 3;
+    levels.data.meshLevelCoords = allocate<API_MeshLevelCoord>(points);
+    for (std::size_t i = 0; i < points; ++i)
+        (*levels.data.meshLevelCoords)[i].c = {lines[3 * i], lines[3 * i + 1], lines[3 * i + 2]};
+    levels.data.meshLevelEnds = allocate<Int32>(line_ends.size());
+    for (std::size_t i = 0; i < line_ends.size(); ++i)
+        (*levels.data.meshLevelEnds)[i] = line_ends[i];
+    element.mesh.levelLines.nCoords = static_cast<Int32>(points);
+    element.mesh.levelLines.nSubLines = static_cast<Int32>(line_ends.size());
     API_Element mask;
     ACAPI_ELEMENT_MASK_CLEAR(mask);
-    maskPolygon(element, mask);
-    change(element, mask, &memo.data, APIMemoMask_Polygon);
+    ACAPI_ELEMENT_MASK_SET(mask, API_MeshType, levelLines);
+    change(element, mask, &levels.data, APIMemoMask_MeshLevel);
+}
+
+ShellData arc_element_shell(const ArcGuid &guid) {
+    API_Element element = getAs(guid, API_ShellID, "the element is not a shell");
+    const std::vector<API_Polygon *> profiles = profilesOf(element.shell);
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon));
+
+    ShellData out = {};
+    out.revolved = element.shell.shellClass == API_RevolvedShellID;
+    out.has_contour = element.shell.hasContour;
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+        const API_ShellShapeData &shape = memo.data.shellShapes[i];
+        OutlineData profile = readPolygon(*profiles[i], shape.coords, shape.pends, shape.parcs);
+        profile.open = true;
+        // The point that only closes the profile is not one of the caller's.
+        if (closedByArchicad(*profiles[i], shape)) {
+            profile.coords.truncate(profile.coords.size() - 2);
+            profile.ends[0] -= 1;
+        }
+        out.profiles.push_back(std::move(profile));
+    }
+    const std::size_t contours = contoursOf(element.shell, memo.data);
+    for (std::size_t i = 0; i < contours; ++i) {
+        const API_ShellContourData &contour = memo.data.shellContours[i];
+        out.contours.push_back(readPolygon(contour.poly, contour.coords, contour.pends, contour.parcs));
+    }
+    return out;
+}
+
+void arc_element_set_shell(const ArcGuid &guid, rust::Slice<const OutlineData> profiles,
+                           rust::Slice<const OutlineData> contours) {
+    API_Element element = getAs(guid, API_ShellID, "the element is not a shell");
+    const std::vector<API_Polygon *> polygons = profilesOf(element.shell);
+    // The shell's own memo is edited, so that planes and heights of the contours survive.
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon));
+    require(profiles.size() == polygons.size() && contours.size() == contoursOf(element.shell, memo.data),
+            "a shell keeps its number of profiles and contours");
+
+    for (std::size_t i = 0; i < polygons.size(); ++i)
+        setProfile(profiles[i], *polygons[i], memo.data.shellShapes[i]);
+    for (std::size_t i = 0; i < contours.size(); ++i)
+        setContour(contours[i], memo.data.shellContours[i]);
+
+    API_Element mask;
+    ACAPI_ELEMENT_MASK_CLEAR(mask);
+    if (!contours.empty()) {
+        ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, hasContour);
+        ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, numHoles);
+    }
+    switch (element.shell.shellClass) {
+    case API_ExtrudedShellID: ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, u.extrudedShell.shellShape); break;
+    case API_RevolvedShellID: ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, u.revolvedShell.shellShape); break;
+    default:
+        ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, u.ruledShell.shellShape1);
+        ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, u.ruledShell.shellShape2);
+        break;
+    }
+    change(element, mask, &memo.data, APIMemoMask_Polygon | APIMemoMask_EdgeTrims);
+}
+
+namespace {
+// Writes the contours of a shell back with their new number.
+void changeContours(API_Element &element, API_ElementMemo &memo) {
+    API_Element mask;
+    ACAPI_ELEMENT_MASK_CLEAR(mask);
+    ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, hasContour);
+    ACAPI_ELEMENT_MASK_SET(mask, API_ShellType, numHoles);
+    change(element, mask, &memo, APIMemoMask_Polygon | APIMemoMask_EdgeTrims);
+}
+} // namespace
+
+void arc_element_add_shell_hole(const ArcGuid &guid, const OutlineData &hole) {
+    API_Element element = getAs(guid, API_ShellID, "the element is not a shell");
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon));
+    const std::size_t count = contoursOf(element.shell, memo.data);
+
+    API_ShellContourData &added = insertContour(memo.data, count, count);
+    newContour(hole, added);
+    // The body cut out reaches 1 km below and above the origin of the shell.
+    added.plane = levelPlane(element.shell.basePlane, -1000.0);
+    added.height = 2000.0;
+    element.shell.numHoles++;
+    changeContours(element, memo.data);
+}
+
+void arc_element_remove_shell_hole(const ArcGuid &guid, std::size_t index) {
+    API_Element element = getAs(guid, API_ShellID, "the element is not a shell");
+    require(index < static_cast<std::size_t>(element.shell.numHoles), "the shell has no hole with this index");
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon));
+    const std::size_t count = contoursOf(element.shell, memo.data);
+
+    eraseContour(memo.data, count, index + (element.shell.hasContour ? 1 : 0));
+    element.shell.numHoles--;
+    changeContours(element, memo.data);
+}
+
+void arc_element_set_shell_contour(const ArcGuid &guid, const OutlineData &contour) {
+    API_Element element = getAs(guid, API_ShellID, "the element is not a shell");
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_Polygon));
+    std::size_t count = contoursOf(element.shell, memo.data);
+
+    // The clipping contour is the first record.
+    if (element.shell.hasContour)
+        eraseContour(memo.data, count--, 0);
+    element.shell.hasContour = true;
+    API_ShellContourData &added = insertContour(memo.data, count, 0);
+    newContour(contour, added);
+    added.plane = levelPlane(element.shell.basePlane, 0.0);
+    changeContours(element, memo.data);
 }
