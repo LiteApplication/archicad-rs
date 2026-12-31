@@ -303,6 +303,7 @@ GSErrCode publishFile(std::size_t format, API_SaveMethod method, const char *pat
 
 template <std::size_t I>
 GSErrCode onPublish(API_SaveMethod method, const char *path, API_UserData *, GS::UniString *report) {
+    const arc::Stay stay;
     return publishFile(I, method, path, report);
 }
 
@@ -770,6 +771,62 @@ bool arc_doc_is_demo() {
     API_ProtectionInfo info;
     arc::check(ACAPI_Environment(APIEnv_ProtectionDataID, &info));
     return (info.protMode & APIPROT_DEMO_MASK) != 0;
+#endif
+}
+
+#if defined(ServerMainVers_2700)
+namespace {
+// The parameter list of a call to another add-on, with string parameters only.
+struct AddOnParameters {
+    GSHandle handle = nullptr;
+    AddOnParameters() { arc::check(ACAPI_AddOnAddOnCommunication_InitMDCLParameterList(&handle)); }
+    ~AddOnParameters() { ACAPI_AddOnAddOnCommunication_FreeMDCLParameterList(&handle); }
+    AddOnParameters(const AddOnParameters &) = delete;
+    AddOnParameters &operator=(const AddOnParameters &) = delete;
+
+    void add(const char *name, const char *value) {
+        API_MDCLParameter parameter = {};
+        parameter.name = name;
+        parameter.type = MDCLPar_string;
+        parameter.string_par = value;
+        arc::check(ACAPI_AddOnAddOnCommunication_AddMDCLParameter(handle, &parameter));
+    }
+
+    // A file, as the URL the DXF/DWG add-on takes, no longer than the DevKit's example allows.
+    void addFile(const char *name, const IO::Location &file) {
+        GS::UniString url;
+        arc::check(file.ToURL(&url));
+        const std::string text(url.ToCStr(0, MaxUSize, CC_UTF8).Get());
+        if (text.size() >= 512)
+            throw std::runtime_error("the path is too long for the DXF/DWG add-on");
+        add(name, text.c_str());
+    }
+};
+} // namespace
+#endif
+
+void arc_doc_export_dwg(rust::Str path, rust::Str translator) {
+#if defined(ServerMainVers_2700)
+    // The DXF/DWG add-on and its commands, as in the DevKit's Communication_Manager example.
+    const API_ModulID addOn = {1198731108, 1322668197};
+    arc::check(ACAPI_AddOnAddOnCommunication_Test(&addOn, 'SAV2', 1));
+
+    IO::Location config;
+    if (translator.empty()) {
+        AddOnParameters query;
+        query.add("Mode", "Default");
+        arc::check(ACAPI_AddOnAddOnCommunication_Call(&addOn, 'GDCO', 1, query.handle,
+                                                      reinterpret_cast<GSPtr>(&config), true));
+    } else {
+        config = location(translator);
+    }
+
+    AddOnParameters parameters;
+    parameters.addFile("FileName", location(path));
+    parameters.addFile("ConfigFile", config);
+    arc::check(ACAPI_AddOnAddOnCommunication_Call(&addOn, 'SAV2', 1, parameters.handle, nullptr, true));
+#else
+    throw std::runtime_error("exporting DWG or DXF needs Archicad 27 or later");
 #endif
 }
 

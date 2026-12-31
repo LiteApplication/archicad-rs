@@ -37,7 +37,7 @@ versions, give it features of its own (`v28 = ["archicad/v28"]`) and change its 
 cargo install cargo-archicad
 ```
 
-A dependency cannot add cargo commands, so the commands are installed separately. To work on this
+A dependency cannot add cargo commands, so the command is installed separately. To work on this
 repository, use `cargo install --path cargo-archicad`.
 
 | Host | Builds | Needs |
@@ -53,12 +53,12 @@ which are covered by [Microsoft's license](https://go.microsoft.com/fwlink/?Link
 ## Use
 
 ```sh
-cargo archicad new my-addon     # --archicad 28 for another version than the newest
+cargo archicad new my-addon            # --archicad 28 for another version than the newest
 cd my-addon
-cargo archicad check            # type-check against the DevKit
-cargo archicad doc              # HTML docs of the API for this Archicad version
-cargo build-extension-win       # target/archicad/<version>/win/<name>.apx
-cargo build-extension-macos     # target/archicad/<version>/macos/<name>.bundle (macOS only)
+cargo archicad check                   # type-check against the DevKit
+cargo archicad doc                     # HTML docs of the API for this Archicad version
+cargo archicad build                   # target/archicad/<version>/win/<name>.apx
+cargo archicad build --platform macos   # target/archicad/<version>/macos/<name>.bundle (macOS only)
 ```
 
 ```rust
@@ -96,7 +96,10 @@ set `menu-title` there to use another menu bar entry.
 | Ask for several values at once | `dialogs::Dialog` |
 | Change existing elements | `archicad::element` |
 | Manage views, layouts and output | `archicad::documentation` |
+| Zoom, highlight elements, set up the 3D window and restore what the user saw | `archicad::view` |
 | Organise the model: stories, layers, locking, renovation, libraries, hotlinks, issues, Teamwork | `archicad::organize` |
+| Delete attributes, sort them into folders, change pens | `archicad::attributes` |
+| Show a progress window for a long operation | `archicad::progress` |
 
 For anything beyond these, implement `archicad::Addon` yourself (it also has `load` and `unload`)
 and register it with `addon!`.
@@ -128,6 +131,11 @@ create!(Slab {
 (`examples/body`). `archicad::body::Solid` makes boxes, cylinders and spheres, and extrudes,
 revolves or sweeps profiles.
 
+Walls, slabs, roofs, columns and beams take a layer and a building material, composite or profile
+when created, and `archicad::element::ConstructionChange`, `ColumnChange`, `BeamChange`,
+`RoofChange` and `ZoneChange` change them later. Walls can be curved or polygonal (`PolygonWall`),
+roofs single-plane (`PlaneRoof`), and `Section`, `Elevation` and `Detail` place markers.
+
 Add-ons cannot add element types of their own to Archicad. To make something that behaves like one,
 build it from native elements and use `composite::group` and `composite::set_tag`
 (`examples/custom_element`), or write a GDL library part and place it as an `Object`.
@@ -146,7 +154,9 @@ story, move the ends of walls, beams and lines, change wall, slab, object, windo
 and edit the outlines and holes of slabs, fills, polylines, zones and roofs. `mesh_shape` and
 `shell_shape` read and change meshes with their level lines, and shells with their profiles and
 contours; `add_shell_hole`, `remove_shell_hole` and `set_shell_contour` add and replace them
-(`examples/element`).
+(`examples/element`). `headers` and `all_headers` read the type, story, layer, modification stamp,
+Element ID and bounds of many elements in one call, and `collisions` lists which elements of two
+groups run into each other.
 
 ## Documentation output
 
@@ -154,8 +164,8 @@ contours; `add_shell_hole`, `remove_shell_hole` and `set_shell_contour` add and 
 publishes publisher sets, saves PLN and PLA files, exports PDF, IFC and images, and prints. Your own
 `is_demo_version` tells whether saving and publishing are unavailable. Your own
 Publisher formats are declared with `publish-formats` in Cargo.toml and handled by
-`documentation::on_publish`. DWG and DXF come from publishing a set configured for them
-(`examples/documentation`).
+`documentation::on_publish`. `export_dwg` writes the current window as DWG or DXF (Archicad 27 on); publishing a set configured
+for them does so for many views (`examples/documentation`).
 
 ## Dialogs and palettes
 
@@ -198,6 +208,11 @@ merge the objects it stores in project files (`examples/integration`).
 `archicad::commands::Command` offers your own commands to scripts through Archicad's JSON interface
 (`API.ExecuteAddOnCommand`), and `commands::execute` runs Archicad's commands from Rust (Archicad 29
 and later). JSON is passed as text.
+
+## Your own threads
+
+The API is for Archicad's main thread only. After `main_thread::enable()`, any thread can hand a
+closure to `main_thread::run`, which Archicad's event loop runs on the main thread.
 
 ## Errors, views of the model and other add-ons
 
@@ -272,24 +287,33 @@ are queued and delivered after it returns.
 
 | module | for |
 |--------|-----|
+| `archicad::attributes` | deleting attributes, attribute folders, pens |
 | `archicad::body` | 3D solids, placed as Morphs |
 | `archicad::callbacks` | listing attributes, commands without an undo step, add-on objects |
 | `archicad::commands` | JSON commands |
 | `archicad::composite` | grouping and tagging elements |
+| `archicad::databases` | section, elevation, detail and worksheet databases, the window in front, bringing one to it |
 | `archicad::dialogs` | modal dialogs and palettes |
 | `archicad::drawing` | the 2D primitives of elements and library parts, story level lines, grid lines, zone reductions |
+| `archicad::autotext` | Project Info fields and autotexts |
 | `archicad::documentation` | views, layouts, drawings, publishing, export and printing |
 | `archicad::element` | reading, editing, copying and selecting existing elements |
 | `archicad::events` | notifications and custom windows |
+| `archicad::gdl` | reading and setting library part parameters of objects, doors and windows |
+| `archicad::picture` | placing image files on the plan |
+| `archicad::geolocation` | location, sun, survey point and map reference |
 | `archicad::input` | letting the user click points and elements, with previews |
 | `archicad::integration` | file formats, visibility of properties and classifications, settings pages, data conversion |
 | `archicad::organize` | stories, layers, locking, renovation, libraries, hotlinks, issues, Teamwork |
 | `archicad::preferences` | settings kept between sessions |
+| `archicad::progress` | the progress window |
 | `archicad::project` | stories and layers |
 | `archicad::properties` | built-in and user-defined properties |
+| `archicad::relations` | what zones contain, wall and beam connections, the zones of openings and roofs |
+| `archicad::view_settings` | renovation filter, model view options, current layer combination |
 
 ```sh
-cd examples/create && cargo build-extension-win   # examples/target/archicad/<version>/win/
+cd examples/create && cargo archicad build                   # examples/target/archicad/<version>/win/
 ```
 
 ## What is covered
@@ -343,7 +367,7 @@ show only their C++ name. Mentions of other functions, types and constants are l
 scripts/release.py check              # new DevKits vs. the ones pinned
 scripts/release.py update             # pin the latest ones
 scripts/release.py verify             # tests, and every example for every version
-scripts/release.py version 0.7.0
+scripts/release.py version X.Y.Z
 scripts/release.py publish            # dry run
 scripts/release.py publish --execute  # upload (cannot be undone)
 ```

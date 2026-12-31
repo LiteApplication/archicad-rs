@@ -25,8 +25,8 @@
 //! may be called inside [`undoable()`](crate::undoable()): Archicad refuses it, and most of it
 //! cannot be undone.
 //!
-//! Archicad has no call that writes DWG or DXF. Set that format on a publisher set and
-//! [`publish`] it.
+//! [`export_dwg`] writes the current window as DWG or DXF through Archicad's own DXF/DWG
+//! add-on; for many views at once, set that format on a publisher set and [`publish`] it.
 //!
 //! # Publisher formats of your own
 //!
@@ -50,7 +50,7 @@ use crate::{Error, Guid, Result};
 mod bridge;
 #[cfg(archicad_native)]
 use bridge::ffi;
-#[cfg(any(archicad_native, test))]
+#[cfg_attr(not(archicad_native), allow(dead_code))]
 mod png;
 
 /// A tree of the Navigator. Publisher sets have their own functions, see [`publisher_sets`].
@@ -506,6 +506,80 @@ pub fn export_pdf(path: &Path, page: &Page) -> Result<()> {
     ))
 }
 
+/// Writes the current window to a DWG or DXF file, whichever the extension of `path` says,
+/// through Archicad's DXF/DWG add-on (Archicad 27 on). `translator` is a DXF/DWG translator
+/// file (`.xml`); `None` takes the add-on's default one.
+///
+/// Fails in the demo version, without the add-on, and if no file of that format comes out;
+/// a file already at `path` is then left as it was.
+pub fn export_dwg(path: &Path, translator: Option<&Path>) -> Result<()> {
+    text(path)?;
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|e| e == "dwg" || e == "dxf")
+        .ok_or_else(|| Error::Other("the file has to end in .dwg or .dxf".into()))?;
+    let translator = match translator {
+        Some(file) => {
+            let name = text(file)?;
+            if !file.is_file() {
+                return Err(Error::Other(format!("there is no translator file {name}")));
+            }
+            name
+        }
+        None => "",
+    };
+    #[cfg(archicad_native)]
+    {
+        if is_demo_version()? {
+            return Err(Error::Other(
+                "the demo version of Archicad cannot export DWG or DXF".into(),
+            ));
+        }
+        if !path.parent().is_some_and(Path::is_dir) || path.is_dir() {
+            return Err(Error::Other(format!("cannot write to {}", path.display())));
+        }
+        // Written next to the target first, so that only a good export replaces it.
+        let draft = path.with_extension(format!("export-{}.{extension}", std::process::id()));
+        // One left by an earlier attempt would pass for this one.
+        let _ = std::fs::remove_file(&draft);
+        let outcome = ffi::arc_doc_export_dwg(text(&draft)?, translator)
+            .map_err(Error::from)
+            .and_then(|()| {
+                let data = std::fs::read(&draft)
+                    .map_err(|e| Error::Other(format!("the DXF/DWG add-on wrote no file: {e}")))?;
+                if !is_cad(&data, &extension) {
+                    return Err(Error::Other(format!(
+                        "the DXF/DWG add-on did not write a .{extension} file"
+                    )));
+                }
+                std::fs::rename(&draft, path).map_err(|e| Error::Other(e.to_string()))
+            });
+        if outcome.is_err() {
+            let _ = std::fs::remove_file(&draft);
+        }
+        outcome
+    }
+    #[cfg(not(archicad_native))]
+    {
+        let _ = (translator, extension);
+        Err(Error::NoHost)
+    }
+}
+
+/// Whether a file starts as one of this format (`dwg` or `dxf`) does.
+#[cfg(any(archicad_native, test))]
+fn is_cad(data: &[u8], extension: &str) -> bool {
+    // Every DWG starts with its version, such as `AC1032`.
+    if extension == "dwg" {
+        return data.starts_with(b"AC10");
+    }
+    // A DXF is binary with a signature, or text whose first section comes early.
+    let head = &data[..data.len().min(4096)];
+    data.starts_with(b"AutoCAD Binary DXF") || head.windows(7).any(|w| w == b"SECTION")
+}
+
 /// Writes a picture of the current window.
 pub fn export_image(path: &Path, format: ImageFormat) -> Result<()> {
     let path = text(path)?;
@@ -560,12 +634,7 @@ pub fn capture_window(path: &Path) -> Result<()> {
         if ffi::arc_doc_save_3d_image(path).map_err(Error::from)? {
             return Ok(());
         }
-        let image = ffi::arc_doc_capture_window().map_err(Error::from)?;
-        if png::is_blank(&image.rgb) {
-            return Err(Error::Other("the captured window is blank".into()));
-        }
-        let data = png::encode(image.width, image.height, &image.rgb)
-            .ok_or_else(|| Error::Other("the captured picture has the wrong size".into()))?;
+        let data = drawing_pixels()?.to_png()?;
         std::fs::write(path, data).map_err(|e| Error::Other(e.to_string()))
     }
     #[cfg(not(archicad_native))]
@@ -573,6 +642,71 @@ pub fn capture_window(path: &Path) -> Result<()> {
         let _ = path;
         Err(Error::NoHost)
     }
+}
+
+/// A picture in memory: 8 bit RGB, rows from the top, without padding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 3` bytes.
+    pub rgb: Vec<u8>,
+}
+
+impl Image {
+    /// The picture as the bytes of a PNG file.
+    pub fn to_png(&self) -> Result<Vec<u8>> {
+        png::encode(self.width, self.height, &self.rgb)
+            .ok_or_else(|| Error::Other("the picture has the wrong size".into()))
+    }
+}
+
+/// Like [`capture_window`], but returns the pixels instead of writing the file you name. The
+/// picture of the 3D window passes through a temporary file, which is removed.
+pub fn capture_window_pixels() -> Result<Image> {
+    #[cfg(archicad_native)]
+    {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let file = std::env::temp_dir().join(format!(
+            "archicad-rs-capture-{}-{}.png",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let saved = ffi::arc_doc_save_3d_image(text(&file)?).map_err(Error::from);
+        let data = match &saved {
+            Ok(true) => Some(std::fs::read(&file)),
+            _ => None,
+        };
+        // Also a file left half written by a failure; there may be none.
+        let _ = std::fs::remove_file(&file);
+        saved?;
+        let Some(data) = data else {
+            return drawing_pixels();
+        };
+        let data = data.map_err(|e| Error::Other(e.to_string()))?;
+        let (width, height, rgb) = png::decode(&data)
+            .ok_or_else(|| Error::Other("the picture of the 3D window cannot be read".into()))?;
+        Ok(Image { width, height, rgb })
+    }
+    #[cfg(not(archicad_native))]
+    {
+        Err(Error::NoHost)
+    }
+}
+
+/// The drawing area read off Archicad's own window.
+#[cfg(archicad_native)]
+fn drawing_pixels() -> Result<Image> {
+    let image = ffi::arc_doc_capture_window().map_err(Error::from)?;
+    if png::is_blank(&image.rgb) {
+        return Err(Error::Other("the captured window is blank".into()));
+    }
+    Ok(Image {
+        width: image.width,
+        height: image.height,
+        rgb: image.rgb,
+    })
 }
 
 /// The names of the IFC export translators.
@@ -767,6 +901,14 @@ impl From<ffi::ArcDocItem> for Item {
 mod tests {
     use super::from_host::*;
     use super::*;
+
+    #[test]
+    fn cad_files_are_told_apart() {
+        assert!(is_cad(b"AC1032\0\0", "dwg"));
+        assert!(is_cad(b"  0\r\nSECTION\r\n", "dxf"));
+        assert!(!is_cad(b"AC1032\0\0", "dxf"));
+        assert!(!is_cad(b"", "dwg"));
+    }
 
     #[test]
     fn codes_follow_the_devkit_numbers() {

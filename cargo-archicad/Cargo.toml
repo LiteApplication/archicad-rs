@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 readme.workspace = true
 categories = ["development-tools::cargo-plugins"]
-description = "cargo build-extension-win / build-extension-macos for Archicad add-ons written in Rust"
+description = "cargo archicad: create, check, document and build Archicad add-ons written in Rust"
 
 [dependencies]
 serde_json = "1"

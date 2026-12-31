@@ -79,21 +79,33 @@ macro_rules! native {
 
 mod addon;
 pub mod addons;
+pub mod attributes;
+pub mod autotext;
 pub mod body;
 pub mod callbacks;
 pub mod commands;
+mod construction;
 mod create;
+pub mod databases;
 pub mod dialogs;
 pub mod documentation;
 pub mod drawing;
 pub mod element;
 pub mod events;
+pub mod gdl;
+pub mod geolocation;
 pub mod input;
 pub mod integration;
+pub mod main_thread;
 pub mod organize;
+pub mod picture;
 pub mod preferences;
+pub mod progress;
 pub mod project;
 pub mod properties;
+pub mod relations;
+pub mod view;
+pub mod view_settings;
 
 mod error;
 mod guid;
@@ -111,8 +123,10 @@ pub use create::{
     RevolvedShell, Roof, RuledShell, Shell, Skylight, Slab, Stair, StairTurn, Text, Wall,
     WallThicknessDimension, Winder, WinderMethod, Window, Zone, curtain_wall_panel_types,
 };
+pub use create::{Detail, Elevation, PlaneRoof, PolygonWall, Section};
 pub use error::{Error, Result};
 pub use guid::Guid;
+pub use picture::Picture;
 
 /// Wrappers generated from the DevKit headers. Only present in add-on builds.
 #[cfg(archicad_native)]

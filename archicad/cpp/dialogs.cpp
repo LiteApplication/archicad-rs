@@ -755,6 +755,7 @@ private:
     }
 
     void ButtonClicked(const DG::ButtonClickEvent &ev) override {
+        const arc::Stay stay;
         try {
             for (std::size_t i = 0; i < buttons.size(); ++i) {
                 if (ev.GetSource() == buttons[i].get()) {
@@ -783,6 +784,7 @@ private:
 std::map<std::int32_t, std::unique_ptr<ArcPalette>> palettes;
 
 GSErrCode paletteControl(Int32 referenceID, API_PaletteMessageID message, GS::IntPtr param) {
+    const arc::Stay stay;
     try {
         const auto found = palettes.find(referenceID);
         ArcPalette *palette = found == palettes.end() ? nullptr : found->second.get();
@@ -855,7 +857,7 @@ std::int32_t arc_dialogs_palette(rust::Str title, rust::Slice<const rust::String
             paletteGuid(title)));
         found = palettes.emplace(id, std::move(palette)).first;
         // Unloading would close the palette.
-        ACAPI_KeepInMemory(true);
+        arc::keepLoaded();
     } else if (!found->second->hasButtons(buttons)) {
         throw std::runtime_error("a palette with this title already has other buttons");
     } else if (found->second->resizable != resizable) {
@@ -927,7 +929,7 @@ void arc_dialogs_pet_palette(rust::Slice<const std::int16_t> icons, std::size_t 
     BMhKill(reinterpret_cast<GSHandle *>(&ids));
     arc::check(err);
     // The function behind it has to stay.
-    ACAPI_KeepInMemory(true);
+    arc::keepLoaded();
 }
 
 void arc_dialogs_close_all() {

@@ -190,11 +190,14 @@ pub(crate) fn arc_on_call() -> bool {
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 pub(crate) fn arc_on_load() {
+    crate::main_thread::loaded();
     with_addon("load", |addon| addon.load());
 }
 
 #[cfg_attr(not(archicad_native), allow(dead_code))]
 pub(crate) fn arc_on_unload() {
+    // Before `unload`, so that threads waiting for a queued job are let go.
+    crate::main_thread::shutdown();
     with_addon("unload", |addon| {
         addon.unload();
         Ok(())

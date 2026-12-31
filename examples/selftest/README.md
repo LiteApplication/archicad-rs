@@ -60,7 +60,7 @@ request() { # name, commands
 request list-1 list
 request stairs-1 'run stair' 'capture stair'
 # After changing tests or the library:
-(cd ../selftest-live && cargo build-extension-win) && request all-1 reload run
+(cd ../selftest-live && cargo archicad build) && request all-1 reload run
 ```
 
 Every run builds 240 m further along X, so reruns do not collide.

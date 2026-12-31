@@ -137,12 +137,11 @@ def verify(args):
         run("cargo", "install", "--path", "cargo-archicad", "--root", install, "--force")
         env = dict(os.environ, PATH=f"{Path(install) / 'bin'}{os.pathsep}{os.environ['PATH']}")
         env.pop("ARCHICAD_DEVKIT", None)  # the pinned DevKits must be the ones tested
-        command = "build-extension-macos" if sys.platform == "darwin" else "build-extension-win"
         try:
             for archicad in versions:
                 EXAMPLES_MANIFEST.write_text(replace(original, r'(^archicad = .*features = )\["v\d+"\]', rf'\g<1>["v{archicad}"]', EXAMPLES_MANIFEST))
                 for example in sorted((ROOT / "examples").glob("*/Cargo.toml")):
-                    run("cargo", command, cwd=example.parent, env=env)
+                    run("cargo", "archicad", "build", cwd=example.parent, env=env)
         finally:
             EXAMPLES_MANIFEST.write_text(original)
     if sys.platform != "darwin":

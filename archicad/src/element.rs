@@ -1,15 +1,17 @@
 //! Reading and changing elements that already exist. Lengths are in metres and angles
 //! in radians.
 //!
-//! Everything except [`info`], [`outline()`], [`mesh_shape`], [`shell_shape`] and [`select`]
+//! Everything except [`info`], [`headers`], [`all_headers`], [`collisions`], [`outline()`], [`mesh_shape`], [`shell_shape`] and [`select`]
 //! changes the model: call it inside [`crate::undoable()`].
 //!
 //! | | |
 //! |---|---|
+//! | Read many at once | [`headers`], [`all_headers`], [`collisions`] |
 //! | Move, turn, mirror, raise | [`move_by`], [`rotate`], [`mirror`], [`elevate`], [`set_story`] |
 //! | Copy | [`duplicate`], [`rotate_copy`], [`mirror_copy`] |
 //! | Reshape | [`Resize`], [`set_ends`], [`set_outline`], [`set_mesh_shape`], [`set_shell_shape`], [`set_shell_contour`], [`add_shell_hole`], [`remove_shell_hole`] |
 //! | Settings | [`WallChange`], [`SlabChange`], [`ObjectChange`], [`OpeningChange`] |
+//! | Construction | [`ConstructionChange`], [`ColumnChange`], [`BeamChange`], [`RoofChange`], [`ZoneChange`], [`details`] |
 //!
 //! ```no_run
 //! use archicad::element::{self, Geometry};
@@ -29,17 +31,28 @@
 //!     })
 //! }
 //! ```
+mod bounds;
 #[cfg(archicad_native)]
 mod bridge;
 mod change;
+mod collision;
+pub(crate) mod construction;
+mod header;
 mod mesh;
 mod outline;
 mod shell;
 mod transform;
 
+pub use bounds::{Bounds, bounds};
 #[cfg(archicad_native)]
 use bridge::ffi;
 pub use change::{ObjectChange, OpeningChange, SlabChange, WallChange, set_ends};
+pub use collision::{Collision, CollisionSettings, collisions};
+pub use construction::{
+    Anchor, BeamChange, ColumnChange, ConstructionChange, Details, RoofChange, SlabPlane,
+    Structure, WallReferenceLine, ZoneChange, details,
+};
+pub use header::{Header, all_headers, headers};
 pub use mesh::{MeshShape, mesh_shape, set_mesh_shape};
 pub use outline::{Outline, outline, set_outline};
 pub use shell::{

@@ -1,4 +1,4 @@
-//! Shared implementation of the three cargo commands.
+//! The `cargo archicad` command.
 mod build;
 mod devkit;
 mod new;
@@ -70,9 +70,9 @@ fn options(args: &[String]) -> Result<Options> {
 }
 
 /// Cargo passes the subcommand name as the first argument.
-fn arguments(subcommand: &str) -> Vec<String> {
+fn arguments() -> Vec<String> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| a == subcommand) {
+    if args.first().is_some_and(|a| a == "archicad") {
         args.remove(0);
     }
     args
@@ -88,18 +88,29 @@ fn report(result: Result<()>) -> ExitCode {
     }
 }
 
-fn build_and_report(platform: Platform, args: &[String]) -> Result<()> {
-    let product = build::build(platform, &options(args)?)?;
+/// `cargo archicad build`: for the host's platform unless told otherwise (Windows on Linux).
+fn extension(args: &[String]) -> Result<()> {
+    let mut platform = if cfg!(target_os = "macos") {
+        Platform::MacOs
+    } else {
+        Platform::Windows
+    };
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg != "--platform" {
+            rest.push(arg.clone());
+            continue;
+        }
+        platform = match args.next().map(String::as_str) {
+            Some("windows") => Platform::Windows,
+            Some("macos") => Platform::MacOs,
+            _ => return Err("--platform is either windows or macos".into()),
+        };
+    }
+    let product = build::build(platform, &options(&rest)?)?;
     println!("Add-on written to {}", product.display());
     Ok(())
-}
-
-pub fn build_extension(platform: Platform) -> ExitCode {
-    let name = match platform {
-        Platform::Windows => "build-extension-win",
-        Platform::MacOs => "build-extension-macos",
-    };
-    report(build_and_report(platform, &arguments(name)))
 }
 
 const NEW_OPTIONS: &str = "[--archicad <version>] [--library <archicad crate folder>]";
@@ -123,9 +134,10 @@ fn create(args: &[String]) -> Result<()> {
 }
 
 pub fn archicad() -> ExitCode {
-    let args = arguments("archicad");
+    let args = arguments();
     report(match args.split_first() {
         Some((command, rest)) if command == "new" => create(rest),
+        Some((command, rest)) if command == "build" => extension(rest),
         Some((command, rest)) if command == "check" => options(rest).and_then(|o| build::check(&o)),
         Some((command, rest)) if command == "doc" => options(rest).and_then(|o| {
             let index = build::doc(&o)?;
@@ -133,7 +145,7 @@ pub fn archicad() -> ExitCode {
             Ok(())
         }),
         _ => Err(format!(
-            "usage: cargo archicad new <path> {NEW_OPTIONS} | cargo archicad check|doc [options]\n{OPTIONS}"
+            "usage: cargo archicad new <path> {NEW_OPTIONS}\n       cargo archicad build [--platform windows|macos] [options]\n       cargo archicad check|doc [options]\n{OPTIONS}"
         )),
     })
 }

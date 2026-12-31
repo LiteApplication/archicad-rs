@@ -30,6 +30,24 @@ struct ArcGuid {
 };
 static_assert(sizeof(API_Guid) == sizeof(ArcGuid), "unexpected API_Guid layout");
 
+// ACAPI_KeepInMemory only counts for the call it is made in: without repeating it, Archicad
+// unloads the add-on after the next call. So every function that Archicad calls holds a Stay.
+namespace arc {
+inline bool stayWanted = false;
+
+inline void keepLoaded() {
+    stayWanted = true;
+    ACAPI_KeepInMemory(true);
+}
+
+struct Stay {
+    ~Stay() {
+        if (stayWanted)
+            ACAPI_KeepInMemory(true);
+    }
+};
+} // namespace arc
+
 // Turn every C++ exception into a Rust error instead of terminating Archicad.
 namespace rust {
 namespace behavior {

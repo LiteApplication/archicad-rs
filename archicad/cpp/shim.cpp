@@ -1,6 +1,8 @@
 // Entry points Archicad calls, plus the few helpers that are not worth generating.
 #include "cpp/shim.h"
 #include "cpp/addons.h"
+#include "cpp/dialog_closer.h"
+#include "cpp/main_thread.h"
 #include "cpp/documentation.h"
 #include "cpp/integration.h"
 #include "archicad/src/native.rs.h"
@@ -19,6 +21,7 @@ constexpr short kInfoStrings = 32000;
 constexpr short kMenuStrings = 32500;
 
 GSErrCode onMenu(const API_MenuParams *params) {
+    const arc::Stay stay;
     if (params->menuItemRef.menuResID == kMenuStrings)
         arc_on_menu(params->menuItemRef.itemIndex);
     return NoError;
@@ -503,6 +506,7 @@ API_AddonType CheckEnvironment(API_EnvirParams *envir) {
 
 GSErrCode RegisterInterface(void) {
     arc_addons_register();
+    arc_main_thread_register();
     GSErrCode err = arc_integration_register();
     if (err == NoError)
         err = arc_publishing_register();
@@ -530,6 +534,8 @@ GSErrCode Initialize(void) {
     if (err == NoError)
         arc_addons_install();
     if (err == NoError)
+        arc_main_thread_install();
+    if (err == NoError)
         arc_on_load();
     return err;
 }
@@ -550,32 +556,6 @@ std::int32_t arc_choose(rust::Str title, rust::Str text, rust::Str first, rust::
                    arc::uni(second), arc::uni(third));
 }
 
-ArcGuid arc_create_wall(double x1, double y1, double x2, double y2, double height, double thickness, double story) {
-    API_Element element = {};
-    toolDefaults(element, API_WallID, nullptr);
-    element.wall.begC = {x1, y1};
-    element.wall.endC = {x2, y2};
-    if (!std::isnan(height)) {
-        element.wall.height = height;
-        element.wall.relativeTopStory = 0; // otherwise the linked top story decides
-    }
-    set(element.wall.thickness, thickness);
-    return create(element, nullptr, story);
-}
-
-ArcGuid arc_create_column(double x, double y, double height, double angle, double story) {
-    API_Element element = {};
-    Memo memo; // a column is made of segments, which hold its cross section
-    toolDefaults(element, API_ColumnID, &memo.data);
-    element.column.origoPos = {x, y};
-    if (!std::isnan(height)) {
-        element.column.height = height;
-        element.column.relativeTopStory = 0;
-    }
-    set(element.column.axisRotationAngle, angle);
-    return create(element, &memo.data, story);
-}
-
 ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, double width, double depth,
                           double level, double story) {
     API_Element element = {};
@@ -592,51 +572,6 @@ ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, doub
     set(element.object.xRatio, width);
     set(element.object.yRatio, depth);
     set(element.object.level, level);
-    return create(element, &memo.data, story);
-}
-
-ArcGuid arc_create_slab(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                        rust::Slice<const double> arcs,
-                        double thickness, double level, double story) {
-    API_Element element = {};
-    Memo memo;
-    toolDefaults(element, API_SlabID, nullptr);
-    element.slab.poly = path(points, ends, arcs, memo.data.coords, memo.data.pends, memo.data.parcs);
-    set(element.slab.thickness, thickness);
-    set(element.slab.level, level);
-    return create(element, &memo.data, story);
-}
-
-ArcGuid arc_create_beam(double x1, double y1, double x2, double y2, double level, double story) {
-    API_Element element = {};
-    Memo memo; // the tool's cross section is in here
-    toolDefaults(element, API_BeamID, &memo.data);
-    element.beam.begC = {x1, y1};
-    element.beam.endC = {x2, y2};
-    set(element.beam.level, level);
-    return create(element, &memo.data, story);
-}
-
-ArcGuid arc_create_roof(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                        rust::Slice<const double> arcs,
-                        double slope, double overhang, double level, double thickness, double story) {
-    API_Element element = {};
-    Memo memo;
-    element.roof.roofClass = API_PolyRoofID;
-    toolDefaults(element, API_RoofID, nullptr);
-    API_PolyRoofData &roof = element.roof.u.polyRoof;
-    roof.pivotPolygon = path(points, ends, arcs, memo.data.additionalPolyCoords, memo.data.additionalPolyPends,
-                             memo.data.additionalPolyParcs);
-    if (!std::isnan(slope)) {
-        roof.levelNum = 1;
-        roof.levelData[0].levelAngle = slope;
-    }
-    if (!std::isnan(overhang)) {
-        roof.overHangType = API_OffsetOverhang; // the contour follows from the pivot polygon
-        roof.eavesOverHang = overhang;
-    }
-    set(element.roof.shellBase.level, level);
-    set(element.roof.shellBase.thickness, thickness);
     return create(element, &memo.data, story);
 }
 
@@ -664,7 +599,22 @@ ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, ru
         element.zone.roomHeight = height;
         element.zone.relativeTopStory = 0;
     }
-    return create(element, &memo.data, story);
+    if (!points.empty())
+        return create(element, &memo.data, story);
+    // Without a room around the point Archicad warns in a dialog before it fails.
+    arc::DialogCloser closer;
+    try {
+        return create(element, &memo.data, story);
+    } catch (...) {
+        if (closer.closed()) {
+            const std::wstring &said = closer.text();
+            const GS::UniString text(reinterpret_cast<const GS::uchar_t *>(said.c_str()));
+            throw std::runtime_error(
+                std::string("there is no closed room around the point of the zone on that story (Archicad: ") +
+                text.ToCStr(0, MaxUSize, CC_UTF8).Get() + ")");
+        }
+        throw;
+    }
 }
 
 ArcGuid arc_create_line(double x1, double y1, double x2, double y2, double story) {

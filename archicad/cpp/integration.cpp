@@ -67,6 +67,7 @@ bool toolDeclared(std::size_t index) {
 
 // The callbacks say nothing about which dialog they are for, so each tool gets its own pair.
 GSErrCode settings(std::size_t index, bool opened) {
+    const arc::Stay stay;
     try {
         arc_integration_settings(kTools[index].name, opened);
     } catch (...) {
@@ -431,6 +432,7 @@ private:
 std::vector<std::unique_ptr<FieldsPage>> openPages;
 
 GSErrCode createPage(Int32 refCon, const void *tabControl, void *data, void **tabPage) {
+    const arc::Stay stay;
     try {
         if (tabControl == nullptr || data == nullptr || tabPage == nullptr)
             return APIERR_GENERAL;
@@ -451,6 +453,7 @@ GSErrCode createPage(Int32 refCon, const void *tabControl, void *data, void **ta
 }
 
 GSErrCode destroyPage(Int32 refCon, void *tabPage) {
+    const arc::Stay stay;
     auto found = std::find_if(openPages.begin(), openPages.end(), [&](const std::unique_ptr<FieldsPage> &page) {
         return static_cast<DG::TabPage *>(page.get()) == tabPage;
     });
@@ -548,14 +551,17 @@ GSErrCode convertObjects(bool upgrade, API_FTypeID fileType, const GS::Array<API
 }
 
 GSErrCode onUpgrade(API_FTypeID fileType, const GS::Array<API_AddonObject> &from, GS::Array<API_AddonObject> &to) {
+    const arc::Stay stay;
     return convertObjects(true, fileType, from, to);
 }
 
 GSErrCode onDowngrade(API_FTypeID fileType, const GS::Array<API_AddonObject> &from, GS::Array<API_AddonObject> &to) {
+    const arc::Stay stay;
     return convertObjects(false, fileType, from, to);
 }
 
 GSErrCode onMerge(const GS::Array<API_AddonObject> &source) {
+    const arc::Stay stay;
     try {
         rust::Box<ObjectList> objects = arc_integration_objects();
         fillObjects(*objects, source);
@@ -566,6 +572,7 @@ GSErrCode onMerge(const GS::Array<API_AddonObject> &source) {
 }
 
 GSErrCode onFile(const API_IOParams *params) {
+    const arc::Stay stay;
     try {
         const std::int32_t index = params->refCon - 1;
         if (index < 0 || index >= fileTypes())
@@ -601,11 +608,13 @@ bool visible(bool classification, bool query, const GS::Array<API_Guid> &classif
 
 bool onPropertyVisibility(API_PropertyVisibilityMode mode, const GS::Array<API_Guid> &classifications,
                           const API_Guid &property) {
+    const arc::Stay stay;
     return visible(false, mode == APIPropVis_IsPropertyVisible, classifications, property);
 }
 
 bool onClassificationVisibility(API_ClassificationVisibilityMode mode, const GS::Array<API_Guid> &classifications,
                                 const API_Guid &item) {
+    const arc::Stay stay;
     return visible(true, mode == APIClassVis_IsClassificationVisible, classifications, item);
 }
 } // namespace
@@ -697,7 +706,7 @@ GSErrCode arc_integration_install() {
         }
     // Unloading would lose the handlers Archicad asks without being prompted by the user.
     if ((visibility & (kPropertyVisibility | kClassificationVisibility)) != 0 || observing || paged)
-        ACAPI_KeepInMemory(true);
+        arc::keepLoaded();
     return err;
 }
 
@@ -768,7 +777,7 @@ void arc_integration_install_conversion(std::int32_t handler) {
 #endif
         break;
     }
-    ACAPI_KeepInMemory(true);
+    arc::keepLoaded();
 }
 
 std::int32_t arc_integration_attribute_type(std::int32_t kind) {

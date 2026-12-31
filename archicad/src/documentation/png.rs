@@ -1,5 +1,5 @@
 //! A small PNG writer for captured windows: 8 bit RGB, compressing runs, which drawings are
-//! mostly made of.
+//! mostly made of. And a reader for the pictures Archicad saves.
 
 /// Whether every pixel has the color of the first one.
 pub(super) fn is_blank(rgb: &[u8]) -> bool {
@@ -141,6 +141,257 @@ fn deflate(data: &[u8]) -> Vec<u8> {
     bits.out
 }
 
+/// Reads an 8 bit, not interlaced PNG (gray or color, with or without alpha) as rows of RGB
+/// pixels, transparency laid over white. `None` for anything else.
+pub(super) fn decode(data: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut rest = data.strip_prefix(b"\x89PNG\r\n\x1a\n".as_slice())?;
+    let mut header: Option<(u32, u32, usize)> = None;
+    let mut packed = Vec::new();
+    loop {
+        let length = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let kind = rest.get(4..8)?;
+        let body = rest.get(8..length.checked_add(8)?)?;
+        match kind {
+            b"IHDR" => {
+                let width = u32::from_be_bytes(body.get(0..4)?.try_into().ok()?);
+                let height = u32::from_be_bytes(body.get(4..8)?.try_into().ok()?);
+                let &[8, color, 0, 0, 0] = body.get(8..13)? else {
+                    return None;
+                };
+                let channels = match color {
+                    0 => 1,
+                    2 => 3,
+                    4 => 2,
+                    6 => 4,
+                    _ => return None,
+                };
+                header = Some((width, height, channels));
+            }
+            b"IDAT" => packed.extend_from_slice(body),
+            b"IEND" => break,
+            _ => {}
+        }
+        rest = rest.get(length.checked_add(12)?..)?;
+    }
+    let (width, height, channels) = header?;
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels == 0 || pixels > 1 << 26 {
+        return None;
+    }
+    let row = width as usize * channels;
+    let size = (row + 1) * height as usize;
+    // After the two bytes of the zlib header.
+    let mut raw = inflate(packed.get(2..)?, size)?;
+    if raw.len() != size {
+        return None;
+    }
+    let mut above = vec![0u8; row];
+    let mut rgb = Vec::with_capacity(pixels as usize * 3);
+    for line in raw.chunks_exact_mut(row + 1) {
+        let (filter, line) = line.split_first_mut()?;
+        for i in 0..row {
+            let left = if i >= channels { line[i - channels] } else { 0 };
+            let up = above[i];
+            let corner = if i >= channels {
+                above[i - channels]
+            } else {
+                0
+            };
+            let guess = match *filter {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                4 => paeth(left, up, corner),
+                _ => return None,
+            };
+            line[i] = line[i].wrapping_add(guess);
+        }
+        above.copy_from_slice(line);
+        for pixel in line.chunks_exact(channels) {
+            let (color, alpha) = match *pixel {
+                [g] => ([g, g, g], 255),
+                [g, a] => ([g, g, g], a),
+                [r, g, b] => ([r, g, b], 255),
+                [r, g, b, a] => ([r, g, b], a),
+                _ => return None,
+            };
+            let alpha = u32::from(alpha);
+            rgb.extend(color.map(|c| ((u32::from(c) * alpha + 255 * (255 - alpha)) / 255) as u8));
+        }
+    }
+    Some((width, height, rgb))
+}
+
+/// The neighbour closest to `left + up - corner`.
+fn paeth(left: u8, up: u8, corner: u8) -> u8 {
+    let guess = i16::from(left) + i16::from(up) - i16::from(corner);
+    let distance = |v: u8| (guess - i16::from(v)).abs();
+    if distance(left) <= distance(up) && distance(left) <= distance(corner) {
+        left
+    } else if distance(up) <= distance(corner) {
+        up
+    } else {
+        corner
+    }
+}
+
+/// Reads deflate's bits, lowest first.
+struct Source<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl Source<'_> {
+    fn bits(&mut self, count: u32) -> Option<u32> {
+        let mut value = 0;
+        for i in 0..count {
+            let byte = *self.data.get(self.at / 8)?;
+            value |= u32::from((byte >> (self.at % 8)) & 1) << i;
+            self.at += 1;
+        }
+        Some(value)
+    }
+}
+
+/// A canonical Huffman code: how many codes of each length, and the symbols in code order.
+struct Huffman {
+    counts: [u32; 16],
+    symbols: Vec<u16>,
+}
+
+impl Huffman {
+    fn new(lengths: &[u8]) -> Self {
+        let mut counts = [0; 16];
+        let mut symbols = Vec::new();
+        for length in 1..16u8 {
+            for (symbol, &l) in lengths.iter().enumerate() {
+                if l == length {
+                    counts[usize::from(length)] += 1;
+                    symbols.push(symbol as u16);
+                }
+            }
+        }
+        Self { counts, symbols }
+    }
+
+    fn read(&self, source: &mut Source) -> Option<u16> {
+        let (mut code, mut first, mut index) = (0, 0, 0);
+        for &count in &self.counts[1..] {
+            code |= source.bits(1)?;
+            if code < first + count {
+                return self.symbols.get((index + code - first) as usize).copied();
+            }
+            index += count;
+            first = (first + count) << 1;
+            code <<= 1;
+        }
+        None
+    }
+}
+
+/// The codes of a block with its own tables.
+fn tables(source: &mut Source) -> Option<(Huffman, Huffman)> {
+    const ORDER: [usize; 19] = [
+        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+    let literals = source.bits(5)? as usize + 257;
+    let distances = source.bits(5)? as usize + 1;
+    let used = source.bits(4)? as usize + 4;
+    let mut lengths = [0u8; 19];
+    for &i in &ORDER[..used] {
+        lengths[i] = source.bits(3)? as u8;
+    }
+    let code = Huffman::new(&lengths);
+    let mut all = Vec::new();
+    while all.len() < literals + distances {
+        let (value, times) = match code.read(source)? {
+            symbol @ 0..=15 => (symbol as u8, 1),
+            16 => (*all.last()?, 3 + source.bits(2)?),
+            17 => (0, 3 + source.bits(3)?),
+            _ => (0, 11 + source.bits(7)?),
+        };
+        all.extend(std::iter::repeat_n(value, times as usize));
+    }
+    if all.len() != literals + distances {
+        return None;
+    }
+    Some((
+        Huffman::new(&all[..literals]),
+        Huffman::new(&all[literals..]),
+    ))
+}
+
+/// Unpacks a deflate stream of at most `limit` bytes.
+fn inflate(data: &[u8], limit: usize) -> Option<Vec<u8>> {
+    const LENGTHS: [u16; 29] = [
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
+        131, 163, 195, 227, 258,
+    ];
+    const DISTANCES: [u16; 30] = [
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    ];
+    let mut source = Source { data, at: 0 };
+    let mut out = Vec::new();
+    loop {
+        let last = source.bits(1)? == 1;
+        let kind = source.bits(2)?;
+        if kind == 0 {
+            source.at = source.at.div_ceil(8) * 8;
+            let length = source.bits(16)?;
+            source.bits(16)?;
+            for _ in 0..length {
+                out.push(source.bits(8)? as u8);
+            }
+        } else {
+            let (literals, distances) = match kind {
+                1 => {
+                    let mut lengths = [8u8; 288];
+                    lengths[144..256].fill(9);
+                    lengths[256..280].fill(7);
+                    (Huffman::new(&lengths), Huffman::new(&[5; 30]))
+                }
+                2 => tables(&mut source)?,
+                _ => return None,
+            };
+            loop {
+                let symbol = usize::from(literals.read(&mut source)?);
+                if symbol < 256 {
+                    out.push(symbol as u8);
+                } else if symbol == 256 {
+                    break;
+                } else {
+                    let i = symbol - 257;
+                    let extra = if i < 8 || i == 28 {
+                        0
+                    } else {
+                        i as u32 / 4 - 1
+                    };
+                    let length = usize::from(*LENGTHS.get(i)?) + source.bits(extra)? as usize;
+                    let i = usize::from(distances.read(&mut source)?);
+                    let extra = if i < 4 { 0 } else { i as u32 / 2 - 1 };
+                    let distance = usize::from(*DISTANCES.get(i)?) + source.bits(extra)? as usize;
+                    let from = out.len().checked_sub(distance)?;
+                    for k in from..from + length {
+                        let byte = out[k];
+                        out.push(byte);
+                    }
+                }
+                if out.len() > limit {
+                    return None;
+                }
+            }
+        }
+        if out.len() > limit {
+            return None;
+        }
+        if last {
+            return Some(out);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +415,10 @@ mod tests {
         assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png.ends_with(&[b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
         assert!(encode(2, 2, &[0; 6]).is_none());
+        let pixels: Vec<u8> = (0..300u32 * 3 * 3).map(|i| (i / 700) as u8).collect();
+        let back = decode(&encode(300, 3, &pixels).unwrap());
+        assert_eq!(back, Some((300, 3, pixels)));
+        assert_eq!(decode(b"not a picture"), None);
         assert!(is_blank(&[1, 2, 3, 1, 2, 3]));
         assert!(!is_blank(&[1, 2, 3, 3, 2, 1]));
     }

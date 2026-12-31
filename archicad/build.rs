@@ -57,8 +57,14 @@ fn main() {
     }
 
     // Feature areas of the core, each with its own bridge and C++ file.
-    const FEATURES: [&str; 15] = [
+    const FEATURES: [&str; 27] = [
+        "main_thread",
+        "autotext",
+        "geolocation",
         "addons",
+        "attributes",
+        "databases",
+        "progress",
         "body",
         "callbacks",
         "commands",
@@ -73,6 +79,12 @@ fn main() {
         "preferences",
         "project",
         "properties",
+        "view",
+        "relations",
+        "view_settings",
+        "construction",
+        "gdl",
+        "picture",
     ];
     let bridges = FEATURES.map(|f| format!("src/{f}/bridge.rs"));
     let mut build = cxx_build::bridges(

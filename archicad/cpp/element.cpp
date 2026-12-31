@@ -1306,3 +1306,100 @@ void arc_element_set_shell_contour(const ArcGuid &guid, const OutlineData &conto
     added.plane = levelPlane(element.shell.basePlane, 0.0);
     changeContours(element, memo.data);
 }
+
+rust::Vec<HeaderData> arc_element_headers(rust::Slice<const ArcGuid> guids, bool all) {
+    GS::Array<API_Guid> list;
+    if (all) {
+#if defined(ServerMainVers_2600)
+        const API_ElemType any(API_ZombieElemID);
+#else
+        const API_ElemTypeID any = API_ZombieElemID;
+#endif
+        arc::check(ACAPI_Element_GetElemList(any, &list));
+    } else {
+        for (const ArcGuid &guid : guids)
+            list.Push(arc::toApi(guid));
+    }
+
+    rust::Vec<HeaderData> out;
+    out.reserve(list.GetSize());
+    for (const API_Guid &guid : list) {
+        API_Elem_Head head = {};
+        head.guid = guid;
+        arc::check(ACAPI_Element_GetHeader(&head));
+
+        HeaderData data = {};
+        data.guid = arc::fromApi(guid);
+        data.type_id = static_cast<std::int32_t>(typeOf(head));
+        data.story = head.floorInd;
+#if defined(ServerMainVers_2700)
+        data.layer = head.layer.ToInt32_Deprecated();
+#else
+        data.layer = head.layer;
+#endif
+        data.modi_stamp = head.modiStamp;
+
+        // Not every type has an Element ID or a box; those are left empty.
+        GS::UniString id;
+        API_Box3D box = {};
+#if defined(ServerMainVers_2700)
+        if (ACAPI_Element_GetElementInfoString(&head.guid, &id) == NoError)
+            data.id = arc::str(id);
+        data.has_bounds = ACAPI_Element_CalcBounds(&head, &box) == NoError;
+#else
+        if (ACAPI_Database(APIDb_GetElementInfoStringID, &head.guid, &id) == NoError)
+            data.id = arc::str(id);
+        data.has_bounds = ACAPI_Database(APIDb_CalcBoundsID, &head, &box) == NoError;
+#endif
+        data.x_min = box.xMin;
+        data.y_min = box.yMin;
+        data.z_min = box.zMin;
+        data.x_max = box.xMax;
+        data.y_max = box.yMax;
+        data.z_max = box.zMax;
+        out.push_back(std::move(data));
+    }
+    return out;
+}
+
+rust::Vec<CollisionData> arc_element_collisions(rust::Slice<const ArcGuid> first, rust::Slice<const ArcGuid> second,
+                                                double volumeTolerance, bool checkSurfaces, double surfaceTolerance) {
+    // Every element has to exist: Archicad is not asked about ones that do not.
+    const auto existing = [](rust::Slice<const ArcGuid> guids) {
+        GS::Array<API_Guid> list;
+        for (const ArcGuid &guid : guids) {
+            API_Elem_Head head = {};
+            head.guid = arc::toApi(guid);
+            arc::check(ACAPI_Element_GetHeader(&head));
+            list.Push(head.guid);
+        }
+        return list;
+    };
+    const GS::Array<API_Guid> group1 = existing(first);
+    const GS::Array<API_Guid> group2 = existing(second);
+
+    API_CollisionDetectionSettings settings = {};
+    settings.volumeTolerance = volumeTolerance;
+    settings.performSurfaceCheck = checkSurfaces;
+    settings.surfaceTolerance = surfaceTolerance;
+    GS::Array<GS::Pair<API_CollisionElem, API_CollisionElem>> found;
+    arc::check(ACAPI_Element_GetCollisions(group1, group2, found, settings));
+
+    rust::Vec<CollisionData> out;
+    for (const auto &pair : found) {
+        if (pair.first.collidedElemGuid == pair.second.collidedElemGuid)
+            continue;
+        CollisionData data = {};
+        data.first = arc::fromApi(pair.first.collidedElemGuid);
+        data.second = arc::fromApi(pair.second.collidedElemGuid);
+        data.body = pair.first.hasBodyCollision || pair.second.hasBodyCollision;
+#if defined(ServerMainVers_3000)
+        data.clearance = pair.first.hasClearanceCollision || pair.second.hasClearanceCollision;
+#else
+        // Misspelled by the DevKits up to Archicad 29.
+        data.clearance = pair.first.hasClearenceCollision || pair.second.hasClearenceCollision;
+#endif
+        out.push_back(data);
+    }
+    return out;
+}

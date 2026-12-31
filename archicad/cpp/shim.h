@@ -5,17 +5,8 @@ struct UndoAction;
 
 void arc_alert(rust::Str title, rust::Str text);
 std::int32_t arc_choose(rust::Str title, rust::Str text, rust::Str first, rust::Str second, rust::Str third);
-ArcGuid arc_create_wall(double x1, double y1, double x2, double y2, double height, double thickness, double story);
-ArcGuid arc_create_column(double x, double y, double height, double angle, double story);
 ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, double width, double depth,
                           double level, double story);
-ArcGuid arc_create_slab(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                        rust::Slice<const double> arcs,
-                        double thickness, double level, double story);
-ArcGuid arc_create_beam(double x1, double y1, double x2, double y2, double level, double story);
-ArcGuid arc_create_roof(rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
-                        rust::Slice<const double> arcs,
-                        double slope, double overhang, double level, double thickness, double story);
 ArcGuid arc_create_zone(double x, double y, rust::Slice<const double> points, rust::Slice<const std::int32_t> ends,
                         rust::Slice<const double> arcs,
                         rust::Str name, rust::Str number, double height, double story);

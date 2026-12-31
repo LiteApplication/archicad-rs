@@ -41,6 +41,7 @@ rust::Vec<rust::String> arc_doc_ifc_translators();
 void arc_doc_export_ifc(rust::Str path, rust::Str translator, std::int32_t elements);
 void arc_doc_print();
 bool arc_doc_is_demo();
+void arc_doc_export_dwg(rust::Str path, rust::Str translator);
 void arc_doc_print_with(std::int32_t area, std::int32_t scale, bool fit, bool grid, bool black);
 bool arc_publishing_declared(rust::Str id);
 

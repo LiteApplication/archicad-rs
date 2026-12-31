@@ -52,6 +52,7 @@ rust::Slice<const ArcGuid> slice(const std::vector<ArcGuid> &v) { return {v.data
 rust::Slice<const std::int32_t> slice(const std::vector<std::int32_t> &v) { return {v.data(), v.size()}; }
 
 GSErrCode onElement(const API_NotifyElementType *event) {
+    const arc::Stay stay;
     return guarded([&] {
         arc_emit_element(static_cast<std::int32_t>(event->notifID), arc::fromApi(event->elemHead.guid),
                          typeOf(event->elemHead));
@@ -59,6 +60,7 @@ GSErrCode onElement(const API_NotifyElementType *event) {
 }
 
 GSErrCode onSelection(const API_Neig *neig) {
+    const arc::Stay stay;
     return guarded([&] {
         const bool none = neig == nullptr || neig->neigID == APINeig_None;
         arc_emit_selection(arc::fromApi(none ? APINULLGuid : neig->guid));
@@ -66,18 +68,22 @@ GSErrCode onSelection(const API_Neig *neig) {
 }
 
 GSErrCode onTool(const API_ToolBoxItem *item) {
+    const arc::Stay stay;
     return guarded([&] { arc_emit_tool(typeOf(item)); });
 }
 
 GSErrCode onDefaults(const API_ToolBoxItem *item) {
+    const arc::Stay stay;
     return guarded([&] { arc_emit_defaults(typeOf(item)); });
 }
 
 GSErrCode onProject(API_NotifyEventID id, Int32) {
+    const arc::Stay stay;
     return guarded([&] { arc_emit_project(static_cast<std::int32_t>(id)); });
 }
 
 GSErrCode onView(const API_NotifyViewEventType *event) {
+    const arc::Stay stay;
     return guarded([&] {
         arc_emit_view(static_cast<std::int32_t>(event->notifID), static_cast<std::int32_t>(event->mapId),
                       arc::fromApi(event->itemGuid));
@@ -85,6 +91,7 @@ GSErrCode onView(const API_NotifyViewEventType *event) {
 }
 
 GSErrCode onReplacement(const API_AttributeReplaceIndexTable &table) {
+    const arc::Stay stay;
     return guarded([&] {
         std::vector<std::int32_t> triples;
         table.Enumerate([&](const auto &type, const auto &indices) {
@@ -100,6 +107,7 @@ GSErrCode onReplacement(const API_AttributeReplaceIndexTable &table) {
 
 GSErrCode onReservation(const GS::HashTable<API_Guid, short> &reserved, const GS::HashSet<API_Guid> &released,
                         const GS::HashSet<API_Guid> &deleted) {
+    const arc::Stay stay;
     return guarded([&] {
         std::vector<ArcGuid> taken, freed, gone;
         std::vector<std::int32_t> owners;
@@ -114,23 +122,32 @@ GSErrCode onReservation(const GS::HashTable<API_Guid, short> &reserved, const GS
 }
 
 GSErrCode onLock(const API_Guid &object, short owner) {
+    const arc::Stay stay;
     return guarded([&] { arc_emit_lock(arc::fromApi(object), owner); });
 }
 
 GSErrCode onLicense(API_LicenseBorrowStatusTypeID status) {
+    const arc::Stay stay;
     return guarded([&] { arc_emit_license(status == API_LicenseBorrowed); });
 }
 
 GSErrCode onWindow(const API_Guid &id, API_NotifyWindowEventID event) {
+    const arc::Stay stay;
     return guarded([&] { arc_emit_window(arc::fromApi(id), static_cast<std::int32_t>(event)); });
 }
 
 #if defined(ServerMainVers_2600)
 class AttributeHandler final : public API_IAttributeEventHandler {
 public:
-    void OnCreated(const GS::HashSet<API_Guid> &guids) const override { emit(0, guids); }
-    void OnModified(const GS::HashSet<API_Guid> &guids) const override { emit(1, guids); }
-    void OnDeleted(const GS::HashSet<API_Guid> &guids) const override { emit(2, guids); }
+    void OnCreated(const GS::HashSet<API_Guid> &guids) const override {
+    const arc::Stay stay;
+    emit(0, guids); }
+    void OnModified(const GS::HashSet<API_Guid> &guids) const override {
+    const arc::Stay stay;
+    emit(1, guids); }
+    void OnDeleted(const GS::HashSet<API_Guid> &guids) const override {
+    const arc::Stay stay;
+    emit(2, guids); }
 
 private:
     static void emit(std::int32_t kind, const GS::HashSet<API_Guid> &guids) {
@@ -222,7 +239,7 @@ void arc_events_listen(std::int32_t source, std::int32_t map, bool on) {
     arc::check(listen(source, static_cast<API_NavigatorMapID>(map), on));
     // Unloading would lose the handlers.
     if (on)
-        ACAPI_KeepInMemory(true);
+        arc::keepLoaded();
 }
 
 void arc_events_observe(const ArcGuid &guid, bool on) {
@@ -242,5 +259,5 @@ void arc_events_open_window(const ArcGuid &id, rust::Str title) {
 #else
     arc::check(ACAPI_Database(APIDb_NewWindowID, &pars, reinterpret_cast<void *>(onWindow)));
 #endif
-    ACAPI_KeepInMemory(true);
+    arc::keepLoaded();
 }

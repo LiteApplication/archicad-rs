@@ -45,6 +45,30 @@ pub(super) mod ffi {
         contours: Vec<OutlineData>,
     }
 
+    /// Flat form of `element::Header`; the box means something only with `has_bounds`.
+    struct HeaderData {
+        guid: ArcGuid,
+        type_id: i32,
+        story: i16,
+        layer: i32,
+        modi_stamp: u64,
+        id: String,
+        has_bounds: bool,
+        x_min: f64,
+        y_min: f64,
+        z_min: f64,
+        x_max: f64,
+        y_max: f64,
+        z_max: f64,
+    }
+
+    struct CollisionData {
+        first: ArcGuid,
+        second: ArcGuid,
+        body: bool,
+        clearance: bool,
+    }
+
     /// Flat form of `element::Info`; which fields mean something depends on `shape`.
     struct ElementData {
         shape: Shape,
@@ -70,6 +94,14 @@ pub(super) mod ffi {
         type ArcGuid = crate::Guid;
 
         fn arc_element_info(guid: &ArcGuid) -> Result<ElementData>;
+        fn arc_element_headers(guids: &[ArcGuid], all: bool) -> Result<Vec<HeaderData>>;
+        fn arc_element_collisions(
+            first: &[ArcGuid],
+            second: &[ArcGuid],
+            volume_tolerance: f64,
+            check_surfaces: bool,
+            surface_tolerance: f64,
+        ) -> Result<Vec<CollisionData>>;
         fn arc_element_move(guids: &[ArcGuid], dx: f64, dy: f64) -> Result<()>;
         fn arc_element_select(guids: &[ArcGuid]) -> Result<()>;
         fn arc_element_resize(

@@ -24,8 +24,8 @@ pub struct Tester {
     passed: usize,
     failed: usize,
     spots: usize,
-    /// Where the spots of this run start, along X.
-    origin: f64,
+    /// Where the spots of this run start.
+    origin: (f64, f64),
     /// Only tests whose name contains this run; lower case.
     filter: String,
     /// Only the names are collected, nothing runs.
@@ -43,15 +43,18 @@ pub struct Tester {
 /// A rectangle of the plan: its minimum and maximum corner, in metres.
 pub type Area = ((f64, f64), (f64, f64));
 
-/// How far apart along X the runs are, so that one does not build on top of another.
+/// How far apart the runs are, so that one does not build on top of another: ten along X, then
+/// the next row, starting over after a hundred. They stay near the origin of the project, as
+/// Archicad no longer finds the room of an automatic zone some kilometres away from it.
 const RUN_WIDTH: f64 = 240.0;
+const RUN_HEIGHT: f64 = 400.0;
 
 impl Tester {
     /// A tester on a part of the plan no earlier run has used, running the tests whose name
     /// contains `filter`.
     pub fn new_run(filter: &str) -> Self {
         Self {
-            origin: next_run() as f64 * RUN_WIDTH,
+            origin: run_origin(next_run()),
             filter: filter.to_lowercase(),
             ..Self::default()
         }
@@ -136,7 +139,10 @@ impl Tester {
     pub fn spot(&mut self) -> (f64, f64) {
         let n = self.spots;
         self.spots += 1;
-        let spot = (self.origin + (n % 10) as f64 * 20.0, (n / 10) as f64 * 20.0);
+        let spot = (
+            self.origin.0 + (n % 10) as f64 * 20.0,
+            self.origin.1 + (n / 10) as f64 * 20.0,
+        );
         self.taken.push(spot);
         spot
     }
@@ -185,6 +191,13 @@ pub fn append(path: &Path, line: &str) {
 /// The folder of the requests, the results and what carries over between runs.
 pub fn folder() -> PathBuf {
     std::env::temp_dir().join("archicad-rs-selftest")
+}
+
+fn run_origin(run: u32) -> (f64, f64) {
+    (
+        f64::from(run % 10) * RUN_WIDTH,
+        f64::from(run / 10 % 10) * RUN_HEIGHT,
+    )
 }
 
 fn next_run() -> u32 {

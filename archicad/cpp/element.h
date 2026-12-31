@@ -2,12 +2,17 @@
 #include "cpp/common.h"
 
 struct ElementData;
+struct HeaderData;
+struct CollisionData;
 struct OutlineData;
 struct MeshData;
 struct ShellData;
 enum class EditCommand : ::std::uint8_t;
 
 ElementData arc_element_info(const ArcGuid &guid);
+rust::Vec<HeaderData> arc_element_headers(rust::Slice<const ArcGuid> guids, bool all);
+rust::Vec<CollisionData> arc_element_collisions(rust::Slice<const ArcGuid> first, rust::Slice<const ArcGuid> second,
+                                                double volumeTolerance, bool checkSurfaces, double surfaceTolerance);
 void arc_element_move(rust::Slice<const ArcGuid> guids, double dx, double dy);
 void arc_element_select(rust::Slice<const ArcGuid> guids);
 void arc_element_resize(const ArcGuid &guid, double height, double thickness, double width, double depth);

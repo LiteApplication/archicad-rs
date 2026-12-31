@@ -6,7 +6,10 @@ namespace {
 constexpr GSType kCall = 0x5253434C; // 'RSCL'
 constexpr Int32 kVersion = 1;
 
-GSErrCode onCall(GSHandle, GSPtr, bool) { return arc_on_call() ? NoError : APIERR_GENERAL; }
+GSErrCode onCall(GSHandle, GSPtr, bool) {
+    const arc::Stay stay;
+    return arc_on_call() ? NoError : APIERR_GENERAL;
+}
 } // namespace
 
 // Failures are ignored: an add-on that cannot be called still has to load.

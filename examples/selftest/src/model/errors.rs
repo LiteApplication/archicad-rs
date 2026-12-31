@@ -159,8 +159,7 @@ fn creation(t: &mut Tester) {
         });
         ensure!(bad.is_empty(), "{bad:?}");
         ensure!(elements(type_id)?.len() == before);
-        // An automatic zone with no room around it is not tried: Archicad shows a warning
-        // that only the user can close.
+        // An automatic zone with no room around it is checked in data/session.rs.
         Ok(())
     });
 

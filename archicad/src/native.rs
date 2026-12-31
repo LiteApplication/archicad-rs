@@ -30,22 +30,6 @@ pub(crate) mod ffi {
             second: &str,
             third: &str,
         ) -> Result<i32>;
-        fn arc_create_wall(
-            x1: f64,
-            y1: f64,
-            x2: f64,
-            y2: f64,
-            height: f64,
-            thickness: f64,
-            story: f64,
-        ) -> Result<ArcGuid>;
-        fn arc_create_column(
-            x: f64,
-            y: f64,
-            height: f64,
-            angle: f64,
-            story: f64,
-        ) -> Result<ArcGuid>;
         fn arc_create_object(
             name: &str,
             x: f64,
@@ -54,32 +38,6 @@ pub(crate) mod ffi {
             width: f64,
             depth: f64,
             level: f64,
-            story: f64,
-        ) -> Result<ArcGuid>;
-        fn arc_create_slab(
-            points: &[f64],
-            ends: &[i32],
-            arcs: &[f64],
-            thickness: f64,
-            level: f64,
-            story: f64,
-        ) -> Result<ArcGuid>;
-        fn arc_create_beam(
-            x1: f64,
-            y1: f64,
-            x2: f64,
-            y2: f64,
-            level: f64,
-            story: f64,
-        ) -> Result<ArcGuid>;
-        fn arc_create_roof(
-            points: &[f64],
-            ends: &[i32],
-            arcs: &[f64],
-            slope: f64,
-            overhang: f64,
-            level: f64,
-            thickness: f64,
             story: f64,
         ) -> Result<ArcGuid>;
         fn arc_create_zone(

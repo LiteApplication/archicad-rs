@@ -1,12 +1,22 @@
 //! Checks of everything that is not modelling or user interface: properties, organising,
 //! stories, documentation, preferences, add-on data, drawing primitives and commands.
 
+mod autotext;
+mod bulk;
+mod construction;
 mod custom;
 mod documents;
+mod gdl;
 mod generated;
+mod geolocation;
+mod manager;
 mod organizing;
 mod records;
+mod relations;
+mod session;
 mod shapes;
+mod view;
+mod view_settings;
 
 use std::path::PathBuf;
 
@@ -19,9 +29,19 @@ pub fn run(t: &mut Tester) {
     organizing::run(t);
     records::run(t);
     custom::run(t);
+    autotext::run(t);
+    geolocation::run(t);
     generated::run(t);
     shapes::run(t);
+    gdl::run(t);
+    bulk::run(t);
     documents::run(t);
+    relations::run(t);
+    session::run(t);
+    construction::run(t);
+    view_settings::run(t);
+    view::run(t);
+    manager::run(t);
 }
 
 /// The only folder these checks write to.

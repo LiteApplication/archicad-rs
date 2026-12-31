@@ -59,6 +59,7 @@ public:
 
     // Nothing may be thrown into Archicad.
     GS::ObjectState Execute(const GS::ObjectState &parameters, GS::ProcessControl &) const override {
+    const arc::Stay stay;
         try {
             const rust::String request = print(parameters);
             const rust::String reply = arc_command_run(id, rust::Str(request));

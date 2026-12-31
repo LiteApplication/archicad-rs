@@ -67,7 +67,11 @@ fn hello() -> Result<()> {
     alert!("Hello", "Hello from Rust")
 }
 "#;
+    let readme = include_str!("new_readme.md")
+        .replace("{name}", name)
+        .replace("{archicad}", &archicad.to_string());
     fs::write(dir.join("Cargo.toml"), manifest).map_err(|e| e.to_string())?;
+    fs::write(dir.join("README.md"), readme).map_err(|e| e.to_string())?;
     fs::write(dir.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
     fs::write(dir.join(".gitignore"), "/target\n").map_err(|e| e.to_string())
 }

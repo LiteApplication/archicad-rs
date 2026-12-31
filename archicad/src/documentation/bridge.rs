@@ -102,6 +102,7 @@ pub(super) mod ffi {
         fn arc_doc_export_ifc(path: &str, translator: &str, elements: i32) -> Result<()>;
         fn arc_doc_print() -> Result<()>;
         fn arc_doc_is_demo() -> Result<bool>;
+        fn arc_doc_export_dwg(path: &str, translator: &str) -> Result<()>;
         fn arc_doc_print_with(
             area: i32,
             scale: i32,
