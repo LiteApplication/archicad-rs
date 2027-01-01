@@ -4,6 +4,7 @@
 #include "cpp/dialog_closer.h"
 #include "cpp/main_thread.h"
 #include "cpp/documentation.h"
+#include "cpp/gdl.h"
 #include "cpp/integration.h"
 #include "archicad/src/native.rs.h"
 
@@ -572,6 +573,9 @@ ArcGuid arc_create_object(rust::Str name, double x, double y, double angle, doub
     set(element.object.xRatio, width);
     set(element.object.yRatio, depth);
     set(element.object.level, level);
+    if (!name.empty() && !(std::isnan(width) && std::isnan(depth)))
+        arc::fitParams(memo.data.params, element.header, element.object.libInd, element.object.xRatio,
+                       element.object.yRatio);
     return create(element, &memo.data, story);
 }
 
@@ -710,6 +714,8 @@ ArcGuid arc_create_opening(bool door, const ArcGuid &wall, rust::Str name, doubl
     set(opening.width, width);
     set(opening.height, height);
     set(element.window.lower, sill);
+    if (!name.empty() && !(std::isnan(width) && std::isnan(height)))
+        arc::fitParams(memo.data.params, element.header, opening.libInd, opening.width, opening.height);
     element.window.objLoc = position;
     element.window.owner = owner.header.guid;
     arc::check(ACAPI_Element_CreateExt(&element, &memo.data, 1UL, &marker.data));
@@ -776,6 +782,8 @@ ArcGuid arc_create_skylight(const ArcGuid &roof, rust::Str name, double x, doubl
     }
     set(opening.width, width);
     set(opening.height, height);
+    if (!name.empty() && !(std::isnan(width) && std::isnan(height)))
+        arc::fitParams(memo.data.params, element.header, opening.libInd, opening.width, opening.height);
     element.skylight.owner = owner.guid;
     element.skylight.anchorPosition = {x, y};
     set(element.skylight.anchorLevel, level);

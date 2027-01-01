@@ -1,4 +1,5 @@
 #include "cpp/element.h"
+#include "cpp/gdl.h"
 #include "archicad/src/element/bridge.rs.h"
 
 #include <cmath>
@@ -179,7 +180,16 @@ void resizeObject(API_Element &element, double height, double thickness, double 
         element.object.yRatio = depth;
         ACAPI_ELEMENT_MASK_SET(mask, API_ObjectType, yRatio);
     }
-    arc::check(ACAPI_Element_Change(&element, &mask, nullptr, 0, true));
+    if (std::isnan(width) && std::isnan(depth)) {
+        arc::check(ACAPI_Element_Change(&element, &mask, nullptr, 0, true));
+        return;
+    }
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_AddPars));
+    // Both sizes, which repairs an element whose parameters disagree with it.
+    arc::fitParams(memo.data.params, element.header, element.object.libInd, element.object.xRatio,
+                   element.object.yRatio);
+    arc::check(ACAPI_Element_Change(&element, &mask, &memo.data, APIMemoMask_AddPars, true));
 }
 bool given(double value) {
     return !std::isnan(value);
@@ -1053,7 +1063,16 @@ void arc_element_change_opening(const ArcGuid &guid, rust::Slice<const double> v
         element.window.openingBase.reflected = mirrored != 0;
         ACAPI_ELEMENT_MASK_SET(mask, API_WindowType, openingBase.reflected);
     }
-    change(element, mask);
+    if (!given(width) && !given(height)) {
+        change(element, mask);
+        return;
+    }
+    Memo memo;
+    arc::check(ACAPI_Element_GetMemo(element.header.guid, &memo.data, APIMemoMask_AddPars));
+    // Both sizes, which repairs an opening whose parameters disagree with it.
+    arc::fitParams(memo.data.params, element.header, element.window.openingBase.libInd,
+                   element.window.openingBase.width, element.window.openingBase.height);
+    change(element, mask, &memo.data, APIMemoMask_AddPars);
 }
 
 OutlineData arc_element_outline(const ArcGuid &guid) {

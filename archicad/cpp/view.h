@@ -12,6 +12,7 @@ struct RawFilter;
 
 void arc_view_zoom_to(rust::Slice<const ArcGuid> guids);
 void arc_view_zoom_to_selection();
+void arc_view_zoom_to_fit();
 RawArea arc_view_zoom();
 void arc_view_set_zoom(double x_min, double y_min, double x_max, double y_max);
 RawBox arc_view_bounds(const ArcGuid &guid);

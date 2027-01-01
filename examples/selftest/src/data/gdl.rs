@@ -3,6 +3,7 @@
 use std::f64::consts::FRAC_PI_2;
 
 use archicad::gdl::{self, Kind, Parameter, Value};
+use archicad::element;
 use archicad::organize::{self, PartKind};
 use archicad::{Error, Guid, Result, create, picture, undoable};
 
@@ -14,6 +15,11 @@ pub(super) fn run(t: &mut Tester) {
     t.test("gdl: object parameters", || objects(spot));
     let spot = t.spot();
     t.test("gdl: door parameters", || door(spot));
+    let spot = t.spot();
+    t.test("gdl: sizes of named parts", || sizes(spot));
+    t.look(
+        "a 3 x 1.5 m object and, in a wall, a 1.7 x 1.0 m window and door, all drawn at those sizes",
+    );
     let spot = t.spot();
     t.test("picture: place an image", || pictures(spot));
 }
@@ -218,6 +224,103 @@ fn door((x, y): (f64, f64)) -> Result<()> {
     })();
     delete(wall)?;
     checked
+}
+
+/// Places the first part of a kind that Archicad accepts.
+fn place_named(kind: PartKind, make: impl Fn(&str) -> Result<Guid>) -> Result<Guid> {
+    organize::library_parts()?
+        .into_iter()
+        .filter(|p| p.placeable && !p.missing && p.kind == kind)
+        .filter(|p| !p.name.to_lowercase().starts_with("built-"))
+        .take(20)
+        .find_map(|p| make(&p.name).ok())
+        .ok_or_else(|| Error::Other(format!("no {kind:?} part could be placed")))
+}
+
+/// The drawing goes by the parameters A and B, so they have to follow the size.
+fn sized(guid: Guid, width: f64, height: f64) -> Result<()> {
+    for (name, size) in [("A", width), ("B", height)] {
+        let found = value_of(guid, name)?;
+        ensure!(
+            same(&found, &Value::Number(size)),
+            "{name}: expected {size}, read {found:?}"
+        );
+    }
+    Ok(())
+}
+
+fn sizes((x, y): (f64, f64)) -> Result<()> {
+    let mut wall = Guid::NULL;
+    undoable!("Selftest wall", {
+        wall = create!(Wall {
+            from: (x, y),
+            to: (x + 8.0, y),
+            height: 3.0
+        })?;
+    })?;
+    let object = place_named(PartKind::Object, |name| {
+        let mut guid = Guid::NULL;
+        undoable!("Selftest object", {
+            guid = create!(Object {
+                name: name,
+                at: (x + 2.0, y + 3.0),
+                width: 3.0,
+                depth: 1.5
+            })?;
+        })?;
+        Ok(guid)
+    })?;
+    sized(object, 3.0, 1.5)?;
+    undoable!("Selftest resize", {
+        element::Resize {
+            width: Some(2.2),
+            depth: Some(1.1),
+            ..Default::default()
+        }
+        .apply(object)?
+    })?;
+    sized(object, 2.2, 1.1)?;
+
+    let window = place_named(PartKind::Window, |name| {
+        let mut guid = Guid::NULL;
+        undoable!("Selftest window", {
+            guid = create!(Window {
+                wall: wall,
+                name: name,
+                position: 2.0,
+                width: 1.5,
+                height: 1.2
+            })?;
+        })?;
+        Ok(guid)
+    })?;
+    let door = place_named(PartKind::Door, |name| {
+        let mut guid = Guid::NULL;
+        undoable!("Selftest door", {
+            guid = create!(Door {
+                wall: wall,
+                name: name,
+                position: 5.0,
+                width: 1.5,
+                height: 2.2
+            })?;
+        })?;
+        Ok(guid)
+    })?;
+    sized(window, 1.5, 1.2)?;
+    sized(door, 1.5, 2.2)?;
+    for opening in [window, door] {
+        undoable!("Selftest opening", {
+            element::OpeningChange {
+                width: Some(1.7),
+                height: Some(1.0),
+                ..Default::default()
+            }
+            .apply(opening)?
+        })?;
+        sized(opening, 1.7, 1.0)?;
+    }
+    Ok(())
 }
 
 /// A white bitmap of 4 by 2 pixels.

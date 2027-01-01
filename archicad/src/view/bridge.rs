@@ -73,6 +73,7 @@ pub(crate) mod ffi {
 
         fn arc_view_zoom_to(guids: &[ArcGuid]) -> Result<()>;
         fn arc_view_zoom_to_selection() -> Result<()>;
+        fn arc_view_zoom_to_fit() -> Result<()>;
         fn arc_view_zoom() -> Result<RawArea>;
         fn arc_view_set_zoom(x_min: f64, y_min: f64, x_max: f64, y_max: f64) -> Result<()>;
         fn arc_view_bounds(guid: &ArcGuid) -> Result<RawBox>;

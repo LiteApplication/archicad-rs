@@ -227,6 +227,42 @@ struct ActParameters {
 #endif
 } // namespace
 
+void arc::fitParams(API_AddParType **&params, const API_Elem_Head &head, Int32 libInd, double a, double b) {
+    if (std::isnan(a) && std::isnan(b))
+        return;
+    const rust::String names[] = {"A", "B"};
+    const double values[] = {a, b};
+#if defined(ServerMainVers_2700)
+    API_ParamOwnerType owner = {};
+    owner.guid = head.guid;
+    owner.type = head.type;
+    if (head.guid == APINULLGuid)
+        owner.libInd = libInd;
+    // A part whose script cannot run here still gets the two values below.
+    if (ACAPI_LibraryPart_OpenParameters(&owner) == NoError) {
+        for (int i = 0; i < 2; ++i) {
+            if (std::isnan(values[i]))
+                continue;
+            API_ChangeParamType one = {};
+            std::strncpy(one.name, i == 0 ? "A" : "B", sizeof(one.name) - 1);
+            one.realValue = values[i];
+            ACAPI_LibraryPart_ChangeAParameter(&one); // refused for a locked parameter
+        }
+        API_GetParamsType current = {};
+        if (ACAPI_LibraryPart_GetActParameters(&current) == NoError && current.params != nullptr) {
+            ACAPI_DisposeAddParHdl(&params);
+            params = current.params;
+        }
+        ACAPI_LibraryPart_CloseParameters();
+    }
+#endif
+    for (int i = 0; i < 2; ++i) {
+        API_AddParType *param = find(params, names[i]);
+        if (param != nullptr && !std::isnan(values[i]))
+            param->value.real = values[i];
+    }
+}
+
 rust::Vec<ArcGdlParameter> arc_gdl_parameters(const ArcGuid &guid) {
     const API_Element element = libraryElement(guid);
     Memo memo;

@@ -179,6 +179,8 @@ fn plan((x, y): (f64, f64), wall: Guid) -> Result<()> {
     element::select(&[wall])?;
     view::zoom_to_selection()?;
     ensure!(contains(view::zoom()?, middle), "zoom to the selection");
+    view::zoom_to_fit()?;
+    ensure!(contains(view::zoom()?, middle), "zoom to fit");
     element::select(&[])?;
     ensure!(view::zoom_to_selection().is_err());
     ensure!(view::show_selection_in_3d().is_err());
@@ -194,6 +196,7 @@ fn plan((x, y): (f64, f64), wall: Guid) -> Result<()> {
 fn three_d(wall: Guid) -> Result<()> {
     element::select(&[wall])?;
     view::show_selection_in_3d()?;
+    view::zoom_to_fit()?;
     view::show_all_in_3d()?;
 
     let before = view::projection()?;

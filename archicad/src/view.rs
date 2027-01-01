@@ -52,6 +52,12 @@ pub fn zoom_to_selection() -> Result<()> {
     native!(ffi::arc_view_zoom_to_selection())
 }
 
+/// Zooms the window in front so that everything it shows fits. The 3D window is not rebuilt,
+/// so this also frames what [`show_selection_in_3d`] left in it.
+pub fn zoom_to_fit() -> Result<()> {
+    native!(ffi::arc_view_zoom_to_fit())
+}
+
 /// The part of the drawing that the current 2D window shows. Fails in the 3D window.
 pub fn zoom() -> Result<Area> {
     #[cfg(archicad_native)]

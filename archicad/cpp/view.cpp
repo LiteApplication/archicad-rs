@@ -125,6 +125,14 @@ void arc_view_zoom_to(rust::Slice<const ArcGuid> guids) {
 #endif
 }
 
+void arc_view_zoom_to_fit() {
+#if defined(ServerMainVers_2700)
+    arc::check(ACAPI_View_Zoom(nullptr));
+#else
+    arc::check(ACAPI_Automate(APIDo_ZoomID, nullptr));
+#endif
+}
+
 void arc_view_zoom_to_selection() {
 #if defined(ServerMainVers_2700)
     arc::check(ACAPI_View_ZoomToSelected());
